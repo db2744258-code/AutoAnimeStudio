@@ -347,32 +347,57 @@ def retry_call(
     raise last_exc
 
 
-def get_gemini_api_key() -> Optional[str]:
-    """Read GEMINI_API_KEY from environment / .env."""
+_KEY_ROTATION_IDX = 0
+
+
+def get_gemini_api_keys() -> list[str]:
+    """Return deduplicated Gemini API keys from GEMINI_API_KEY and GEMINI_API_KEYS."""
     load_env()
-    key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not key or key.lower().startswith("your_"):
+    raw: list[str] = []
+    primary = os.getenv("GEMINI_API_KEY", "").strip()
+    if primary:
+        raw.append(primary)
+    extra = os.getenv("GEMINI_API_KEYS", "").strip()
+    if extra:
+        raw.extend(part.strip() for part in extra.replace("\n", ",").split(","))
+    out: list[str] = []
+    for k in raw:
+        if k and not k.lower().startswith("your_") and k not in out:
+            out.append(k)
+    return out
+
+
+def get_gemini_api_key() -> Optional[str]:
+    """Read active GEMINI_API_KEY (supports rotation across GEMINI_API_KEYS)."""
+    keys = get_gemini_api_keys()
+    if not keys:
         return None
-    return key
+    return keys[_KEY_ROTATION_IDX % len(keys)]
 
 
-def get_genai_client(api_version: Optional[str] = None, timeout_ms: int = 45_000):
-    """Create a configured google-genai Client.
+def rotate_gemini_api_key() -> Optional[str]:
+    """Advance to the next backup key if multiple keys are configured."""
+    global _KEY_ROTATION_IDX
+    keys = get_gemini_api_keys()
+    if len(keys) <= 1:
+        return keys[0] if keys else None
+    _KEY_ROTATION_IDX = (_KEY_ROTATION_IDX + 1) % len(keys)
+    return keys[_KEY_ROTATION_IDX]
 
-    Use api_version="v1beta" for Gemini 3.8 TTS (`gemini-3.8-flash-tts`) and
-    default v1 for standard Interactions API text/structured-output calls.
-    """
-    api_key = get_gemini_api_key()
-    if not api_key:
+
+def get_genai_client(api_version: Optional[str] = None, timeout_ms: int = 45_000, api_key: Optional[str] = None):
+    """Create a configured google-genai Client with optional explicit backup api_key."""
+    chosen_key = api_key or get_gemini_api_key()
+    if not chosen_key:
         raise RuntimeError(
-            "GEMINI_API_KEY is missing or empty. Set it in .env or your environment."
+            "GEMINI_API_KEY is missing or empty. Set it in .env or GitHub Secrets."
         )
     from google import genai  # type: ignore
 
     http_options: dict[str, Any] = {"timeout": timeout_ms}
     if api_version:
         http_options["api_version"] = api_version
-    return genai.Client(api_key=api_key, http_options=http_options)
+    return genai.Client(api_key=chosen_key, http_options=http_options)
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
