@@ -86,6 +86,7 @@ PLAN_SCHEMA: dict[str, Any] = {
                         "type": "string",
                         "enum": ["idle", "talking", "shocked", "excited"],
                     },
+                    "visual_search_query": {"type": "string"},
                     "scene_voice_style": {"type": "string"},
                     "duration_hint": {"type": "number"},
                 },
@@ -168,6 +169,7 @@ def _normalize_plan(
                 "avatar_position": pos,
                 "avatar_transition": trans,
                 "avatar_expression": expr,
+                "visual_search_query": str(sc.get("visual_search_query", "")).strip(),
                 "scene_voice_style": str(sc.get("scene_voice_style", "")).strip(),
                 "duration_hint": round(dur, 2),
             }
@@ -316,7 +318,8 @@ Badges: {style.get("typography", {}).get("badge_labels", ["BREAKING UPDATE", "FA
 7. `thumbnail_concept`: EXACTLY 2-4 ultra-punchy uppercase English/Hinglish words (e.g., "IT'S FINALLY BACK!", "SEASON 3 CONFIRMED", "HUGE ANIME SHOCK").
 8. `title`: High-CTR Hindi/Hinglish curiosity title (<75 chars recommended; add #Shorts if Shorts format).
 9. `voice_direction`: Rich Google AI Studio TTS acting cue for an authoritative, gripping Hindi anime news documentary anchor (pace, intensity, dramatic pause cues).
-10. Never fabricate release dates or facts not present in the news item; if unconfirmed, clearly say "official confirmation ka wait hai".
+10. `visual_search_query`: For EVERY scene, provide the EXACT English anime or character name spoken in that scene (e.g., "Yuji Itadori Jujutsu Kaisen", "Yuta Okkotsu", "Ryomen Sukuna", "Gojo Satoru", "Blue Box Taiki") so the media fetcher shows that exact character/anime photo in the background!
+11. Never fabricate release dates or facts not present in the news item; if unconfirmed, clearly say "official confirmation ka wait hai".
 """
 
     client = get_genai_client()
