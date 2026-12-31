@@ -225,12 +225,8 @@ def parse_style_guide(
     baseline = default_style_config(config)
 
     if output_path.exists() and not force_refresh:
-        if not pdf_path.exists():
-            logger.info("Reusing existing %s (no %s found).", output_path.name, pdf_path.name)
-            return _safe_load_style(output_path, baseline)
-        if output_path.stat().st_mtime >= pdf_path.stat().st_mtime:
-            logger.info("Reusing up-to-date %s.", output_path.name)
-            return _safe_load_style(output_path, baseline)
+        logger.info("Reusing existing %s.", output_path.name)
+        return _safe_load_style(output_path, baseline)
 
     if not pdf_path.exists():
         logger.warning(
