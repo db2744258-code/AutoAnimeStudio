@@ -255,9 +255,10 @@ def generate_script_plan(
     fan_fb = news.get("fan_feedback") or {}
 
     gemini_cfg = config.get("gemini", {})
-    model_name = gemini_cfg.get("text_model", "gemini-helium")
-    max_retries = int(gemini_cfg.get("max_retries", 4))
-    base_delay = float(gemini_cfg.get("retry_base_delay_sec", 2.5))
+    model_name = str(gemini_cfg.get("text_model", "gemini-3.5-flash-lite"))
+    fallback_model = str(gemini_cfg.get("text_fallback_model", "gemini-helium"))
+    max_retries = min(2, int(gemini_cfg.get("max_retries", 2)))
+    base_delay = float(gemini_cfg.get("retry_base_delay_sec", 2.0))
 
     format_instructions = (
         f"Format: YouTube Shorts (1080x1920 vertical), total spoken duration {min_dur}-{max_dur} seconds, "
@@ -320,9 +321,9 @@ Badges: {style.get("typography", {}).get("badge_labels", ["BREAKING UPDATE", "FA
 
     client = get_genai_client()
 
-    def _call() -> dict[str, Any]:
+    def _call(chosen_model: str) -> dict[str, Any]:
         interaction = client.interactions.create(
-            model=model_name,
+            model=chosen_model,
             input=prompt,
             response_format={
                 "type": "text",
@@ -333,7 +334,14 @@ Badges: {style.get("typography", {}).get("badge_labels", ["BREAKING UPDATE", "FA
         return extract_json_object(interaction.output_text or "")
 
     logger.info("Generating %s Hindi documentary script via %s...", fmt_name, model_name)
-    raw_plan = retry_call(_call, max_retries=max_retries, base_delay=base_delay, logger=logger, label="script_generator")
+    try:
+        raw_plan = retry_call(lambda: _call(model_name), max_retries=max_retries, base_delay=base_delay, logger=logger, label="script_generator")
+    except Exception as exc:
+        if fallback_model and fallback_model != model_name:
+            logger.warning("Primary script model %s failed (%s) — trying fallback %s.", model_name, exc, fallback_model)
+            raw_plan = retry_call(lambda: _call(fallback_model), max_retries=1, base_delay=base_delay, logger=logger, label="script_generator_fallback")
+        else:
+            raise
     plan = _normalize_plan(raw_plan, fmt_name, config, news)
     save_json(output_path, plan)
     logger.info(
