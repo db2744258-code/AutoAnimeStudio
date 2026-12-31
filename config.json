@@ -1,0 +1,152 @@
+{
+  "channel": {
+    "name": "AutoAnimeStudio",
+    "language": "hinglish",
+    "target_audience": "Indian anime fans",
+    "source_credit_text": "Source: Official Trailer"
+  },
+  "video": {
+    "default_format": "shorts",
+    "formats": {
+      "shorts": {
+        "width": 1080,
+        "height": 1920,
+        "fps": 30,
+        "min_duration_sec": 30,
+        "max_duration_sec": 58,
+        "target_scenes": 9,
+        "clip_duration_min_sec": 2.0,
+        "clip_duration_max_sec": 3.8
+      },
+      "documentary": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "min_duration_sec": 180,
+        "max_duration_sec": 420,
+        "target_scenes": 18,
+        "clip_duration_min_sec": 2.5,
+        "clip_duration_max_sec": 4.0
+      }
+    },
+    "max_static_visual_sec": 4.5,
+    "video_codec": "libx264",
+    "video_bitrate": "6000k",
+    "audio_codec": "aac",
+    "audio_bitrate": "192k",
+    "preset": "medium"
+  },
+  "gemini": {
+    "tts_provider": "google_ai_studio",
+    "text_model": "gemini-helium",
+    "tts_model": "gemini-3.8-flash-tts",
+    "tts_fallback_model": "gemini-3.8-flash-lite-tts",
+    "tts_voice": "Charon",
+    "tts_sample_rate": 24000,
+    "tts_style_default": "authoritative, gripping Hindi anime news documentary narrator (Google AI Studio style), clear articulation, dramatic newsroom pauses, natural Hinglish pronunciation",
+    "max_retries": 4,
+    "retry_base_delay_sec": 2.5,
+    "scene_audio_gap_sec": 0.18
+  },
+  "media": {
+    "strict_topic_media_only": true,
+    "min_token_match_for_raw_clips": 1,
+    "fetch_mal_gallery_pictures": true,
+    "max_topic_images": 10,
+    "fallback_only_neutral_backdrop": true
+  },
+  "news": {
+    "rss_feeds": [
+      {
+        "name": "Anime News Network",
+        "url": "https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w"
+      },
+      {
+        "name": "Crunchyroll News",
+        "url": "https://www.crunchyroll.com/newsrss?lang=enEN"
+      },
+      {
+        "name": "MyAnimeList News",
+        "url": "https://myanimelist.net/rss/news.xml"
+      }
+    ],
+    "community_feeds": [
+      {
+        "name": "Reddit r/anime",
+        "url": "https://www.reddit.com/r/anime/hot/.rss"
+      }
+    ],
+    "jikan_api_base": "https://api.jikan.moe/v4",
+    "max_items_per_feed": 15,
+    "request_timeout_sec": 15
+  },
+  "avatar": {
+    "enabled": true,
+    "single_host_locked": true,
+    "folder": "avatar",
+    "mouth_open_threshold": 0.045,
+    "mouth_smooth_frames": 3,
+    "blink_interval_min_sec": 2.8,
+    "blink_interval_max_sec": 4.8,
+    "blink_duration_sec": 0.14,
+    "breath_speed_hz": 0.45,
+    "breath_amplitude_px": 6,
+    "talk_bounce_px": 10,
+    "transition_duration_sec": 0.42,
+    "auto_create_placeholders": true
+  },
+  "audio": {
+    "bgm_path": "raw_clips/bgm.mp3",
+    "auto_generate_bgm": true,
+    "bgm_volume_db": -22.0,
+    "voice_lufs": -16.0,
+    "duck_ratio": 6.0,
+    "duck_threshold": 0.025
+  },
+  "aesthetic": {
+    "bg_top": "#090B16",
+    "bg_bottom": "#150D26",
+    "accent_primary": "#FF2E54",
+    "accent_secondary": "#FFC83D",
+    "accent_cyan": "#00E5FF",
+    "text_primary": "#FFFFFF",
+    "text_muted": "#C8CFE3",
+    "badge_defaults": [
+      "BREAKING UPDATE",
+      "NEW RELEASE",
+      "FAN REACTION",
+      "DEEP DIVE",
+      "WHAT'S NEXT"
+    ],
+    "font_path": "",
+    "subtitle_font_size_shorts": 56,
+    "subtitle_font_size_documentary": 44
+  },
+  "youtube": {
+    "client_secrets_file": "client_secrets.json",
+    "token_file": "token.json",
+    "category_id": "24",
+    "privacy_status": "public",
+    "default_language": "hi",
+    "made_for_kids": false,
+    "max_uploads_per_day": 5,
+    "recent_videos_limit": 20,
+    "default_tags": [
+      "anime news hindi",
+      "anime updates",
+      "hindi anime",
+      "upcoming anime",
+      "indian anime fans",
+      "anime documentary",
+      "hinglish anime"
+    ],
+    "publish_at": ""
+  },
+  "scheduler": {
+    "poll_interval_minutes": 90,
+    "max_uploads_per_day": 5,
+    "run_immediately_on_start": true,
+    "default_format": "shorts",
+    "error_backoff_minutes": 15
+  }
+}
