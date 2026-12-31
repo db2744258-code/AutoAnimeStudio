@@ -103,6 +103,15 @@ def get_logger(name: str = "AutoAnimeStudio") -> logging.Logger:
     return logger
 
 
+def emit_ci_notice(message: str, level: str = "notice") -> None:
+    """Emit a GitHub Actions annotation when running in CI (no-op locally)."""
+    if os.getenv("GITHUB_ACTIONS", "").lower() != "true":
+        return
+    clean = str(message).replace("\r", " ").replace("\n", " | ")[:450]
+    tag = "error" if level == "error" else ("warning" if level == "warning" else "notice")
+    print(f"::{tag}::{clean}", flush=True)
+
+
 def load_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     """Load config.json."""
     if not config_path.exists():
