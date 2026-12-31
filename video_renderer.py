@@ -431,7 +431,9 @@ def _render_ui_subtitle_overlay_mov(
         "-pix_fmt", "argb",
         str(out_mov),
     ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    stderr_log = out_mov.with_suffix(".ffmpeg.log")
+    stderr_f = stderr_log.open("wb")
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=stderr_f)
     assert proc.stdin is not None
     state_idx = 0
     try:
@@ -444,12 +446,18 @@ def _render_ui_subtitle_overlay_mov(
             else:
                 proc.stdin.write(blank)
         proc.stdin.close()
-        stderr = proc.stderr.read() if proc.stderr else b""
         rc = proc.wait(timeout=180)
+        stderr_f.close()
         if rc != 0:
-            raise RuntimeError(f"UI overlay encode failed ({rc}): {stderr.decode('utf-8', 'replace')[-600:]}")
+            err_txt = stderr_log.read_text(encoding="utf-8", errors="replace")[-600:] if stderr_log.exists() else ""
+            raise RuntimeError(f"UI overlay encode failed ({rc}): {err_txt}")
+        stderr_log.unlink(missing_ok=True)
     except Exception:
         proc.kill()
+        try:
+            stderr_f.close()
+        except Exception:
+            pass
         raise
     return out_mov
 
@@ -479,6 +487,9 @@ def render_final_video(
     video_bitrate = str(config.get("video", {}).get("video_bitrate", "6000k"))
     audio_bitrate = str(config.get("video", {}).get("audio_bitrate", "192k"))
     preset = str(config.get("video", {}).get("preset", "medium"))
+    import os
+    if os.getenv("GITHUB_ACTIONS", "").lower() == "true":
+        preset = "veryfast"
 
     aesthetic = config.get("aesthetic", {})
     palette = style.get("color_palette") or {
