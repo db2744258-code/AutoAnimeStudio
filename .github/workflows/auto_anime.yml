@@ -31,7 +31,7 @@ concurrency:
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 35
     env:
       TZ: Asia/Kolkata
       PYTHONUNBUFFERED: "1"
