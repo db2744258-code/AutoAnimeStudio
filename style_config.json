@@ -1,0 +1,58 @@
+{
+  "source": "style_guide.pdf (pre-parsed preset)",
+  "brand_name": "AutoAnimeStudio",
+  "documentary_vibe": "Dark moody anime news documentary with cinematic contrast, subtle halftone and manga speed-line textures, glowing neon-crimson/gold borders, crisp chapter badges, and dynamic single-host avatar reaction cuts.",
+  "color_palette": {
+    "bg_top": "#090B16",
+    "bg_bottom": "#150D26",
+    "accent_primary": "#FF2E54",
+    "accent_secondary": "#FFC83D",
+    "accent_cyan": "#00E5FF",
+    "text_primary": "#FFFFFF",
+    "text_muted": "#C8CFE3",
+    "badge_bg": "#D91B42"
+  },
+  "typography": {
+    "headline_style": "Ultra-bold uppercase condensed with dark stroke and glow shadow",
+    "subtitle_style": "High-contrast bold Hinglish chunks, bottom-safe margin, active accent highlight",
+    "badge_labels": [
+      "BREAKING UPDATE",
+      "NEW RELEASE",
+      "FAN REACTION",
+      "DEEP DIVE",
+      "WHAT'S NEXT"
+    ]
+  },
+  "pacing": {
+    "hook_max_sec": 4.0,
+    "max_static_shot_sec": 4.5,
+    "clip_cut_range_sec": [
+      2.0,
+      4.0
+    ],
+    "energy_curve": "Explosive 0-4s hook -> verified newsroom breakdown -> fan reaction pulse -> punchy CTA"
+  },
+  "visual_effects": [
+    "dark_vignette",
+    "subtle_halftone_dots",
+    "manga_speedlines",
+    "glowing_accent_border",
+    "ken_burns_zoom_pan",
+    "source_credit_watermark"
+  ],
+  "voice_tone": {
+    "persona": "Passionate Indian anime news anchor & documentary storyteller",
+    "emotion": "Authoritative, urgent, curious, dramatic yet trustworthy — never robotic",
+    "speed_note": "Crisp on hook, measured documentary weight on key reveals",
+    "tts_style_prompt": "authoritative, gripping Hindi anime news documentary narrator (Google AI Studio style), clear articulation, dramatic newsroom pauses, natural Hinglish pronunciation"
+  },
+  "language_rules": {
+    "primary_script": "Natural Hinglish (Devanagari Hindi for TTS + clear English anime terms)",
+    "hinglish_ratio": "70% natural conversational Hindi, 30% familiar English anime terms",
+    "audience_addressing": "Speak directly to Indian anime fans using energetic, relatable tone",
+    "forbidden_phrases": [
+      "as an AI",
+      "in conclusion"
+    ]
+  }
+}
