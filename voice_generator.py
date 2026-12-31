@@ -21,6 +21,7 @@ from utils import (
     SCENE_AUDIO_DIR,
     SCENE_TIMINGS_PATH,
     VOICEOVER_PATH,
+    emit_ci_notice,
     ensure_workspace,
     get_genai_client,
     get_logger,
@@ -48,8 +49,10 @@ def _synthesize_scene_wav(
     base_delay: float,
 ) -> Path:
     """Call Gemini 3.8 TTS for a single scene and save decoded WAV bytes."""
+    import time
 
     def _request_with_model(chosen_model: str) -> bytes:
+        t0 = time.monotonic()
         interaction = client.interactions.create(
             model=chosen_model,
             input=[
@@ -69,11 +72,7 @@ def _synthesize_scene_wav(
                     ],
                 }
             ],
-            response_format={
-                "type": "audio",
-                "mime_type": "audio/wav",
-                "sample_rate": sample_rate,
-            },
+            response_format={"type": "audio"},
             generation_config={
                 "speech_config": [
                     {"voice": voice_name},
@@ -83,28 +82,32 @@ def _synthesize_scene_wav(
         audio_out = getattr(interaction, "output_audio", None)
         if not audio_out or not getattr(audio_out, "data", None):
             raise RuntimeError(f"Gemini TTS ({chosen_model}) returned no audio data.")
+        logger.info("  -> %s responded in %.1fs", chosen_model, time.monotonic() - t0)
         return base64.b64decode(audio_out.data)
 
+    capped_retries = min(2, max(1, max_retries))
     try:
         audio_bytes = retry_call(
             lambda: _request_with_model(model_name),
-            max_retries=max_retries,
+            max_retries=capped_retries,
             base_delay=base_delay,
+            max_delay=10.0,
             logger=logger,
             label=f"TTS[{model_name}]",
         )
     except Exception as exc:
+        logger.warning("Primary TTS %s failed: %s", model_name, exc)
+        emit_ci_notice(f"TTS {model_name} failed: {str(exc)[:220]}", level="warning")
         if fallback_model and fallback_model != model_name:
             logger.warning(
-                "Primary TTS model %s failed (%s) — trying fallback %s.",
-                model_name,
-                exc,
+                "Trying fallback TTS model %s.",
                 fallback_model,
             )
             audio_bytes = retry_call(
                 lambda: _request_with_model(fallback_model),
-                max_retries=max(2, max_retries - 1),
+                max_retries=capped_retries,
                 base_delay=base_delay,
+                max_delay=10.0,
                 logger=logger,
                 label=f"TTS[{fallback_model}]",
             )
@@ -188,7 +191,7 @@ def generate_voiceover(
         old_txt.unlink(missing_ok=True)
 
     # Gemini 3.8 TTS uses v1beta API surface
-    client = get_genai_client(api_version="v1beta", timeout_ms=60_000)
+    client = get_genai_client(api_version="v1beta", timeout_ms=40_000)
 
     silence_wav = SCENE_AUDIO_DIR / "_gap.wav"
     _generate_silence_wav(silence_wav, gap_sec, sample_rate=sample_rate)
@@ -252,6 +255,8 @@ def generate_voiceover(
             }
         )
         logger.info("  -> Scene %02d duration: %.2fs (timeline %.2f -> %.2f)", sid, dur, start_t, scene_total_end)
+        if idx == 1 or idx == len(scenes):
+            emit_ci_notice(f"TTS scene {idx}/{len(scenes)} OK ({dur:.1f}s)")
 
     # Stitch all scene WAV files seamlessly via FFmpeg concat demuxer
     concat_file = SCENE_AUDIO_DIR / "concat.txt"
