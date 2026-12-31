@@ -1,0 +1,11 @@
+.env
+client_secrets.json
+token.json
+__pycache__/
+*.pyc
+temp_assets/
+generated_videos/
+uploaded_videos/
+automation.log
+.venv/
+venv/
