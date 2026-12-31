@@ -38,14 +38,15 @@
   },
   "gemini": {
     "tts_provider": "google_ai_studio",
-    "text_model": "gemini-helium",
+    "text_model": "gemini-3.5-flash-lite",
+    "text_fallback_model": "gemini-helium",
     "tts_model": "gemini-3.8-flash-tts",
     "tts_fallback_model": "gemini-3.8-flash-lite-tts",
     "tts_voice": "Charon",
     "tts_sample_rate": 24000,
     "tts_style_default": "authoritative, gripping Hindi anime news documentary narrator (Google AI Studio style), clear articulation, dramatic newsroom pauses, natural Hinglish pronunciation",
-    "max_retries": 4,
-    "retry_base_delay_sec": 2.5,
+    "max_retries": 2,
+    "retry_base_delay_sec": 2.0,
     "scene_audio_gap_sec": 0.18
   },
   "media": {
