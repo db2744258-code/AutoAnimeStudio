@@ -153,16 +153,75 @@ def _generate_silence_wav(dest: Path, duration_sec: float, sample_rate: int = 24
     return dest
 
 
+def _compute_proportional_scene_timings(
+    wav_path: Path,
+    scenes: list[dict[str, Any]],
+    total_dur: float,
+) -> list[dict[str, Any]]:
+    """Map scene boundaries proportionally by spoken text length, snapped to nearby quiet valleys."""
+    import wave as _wave
+
+    import numpy as _np
+
+    weights = [max(1, len(str(s.get("narration_hindi", "")).strip())) for s in scenes]
+    total_w = float(sum(weights))
+
+    # Optional RMS envelope (20ms bins) for snapping cuts onto natural breathing pauses
+    env = None
+    bin_sec = 0.02
+    try:
+        with _wave.open(str(wav_path), "rb") as wf:
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+            arr = _np.frombuffer(raw, dtype=_np.int16).astype(_np.float32) / 32768.0
+            step = max(1, int(sr * bin_sec))
+            n_bins = max(1, len(arr) // step)
+            env = _np.sqrt(_np.mean(arr[: n_bins * step].reshape(n_bins, step) ** 2, axis=1))
+    except Exception:
+        env = None
+
+    boundaries = [0.0]
+    acc = 0.0
+    for idx, w in enumerate(weights[:-1]):
+        acc += w / total_w
+        est = acc * total_dur
+        if env is not None and len(env) > 10:
+            lo = max(1, int((est - 0.55) / bin_sec))
+            hi = min(len(env) - 2, int((est + 0.55) / bin_sec))
+            if hi > lo:
+                valley_idx = lo + int(_np.argmin(env[lo : hi + 1]))
+                est = max(boundaries[-1] + 1.2, min(total_dur - 0.8, valley_idx * bin_sec))
+        boundaries.append(round(est, 3))
+    boundaries.append(round(total_dur, 3))
+
+    timings: list[dict[str, Any]] = []
+    for idx, scene in enumerate(scenes):
+        sid = int(scene.get("scene_id", idx + 1))
+        st = boundaries[idx]
+        en = max(st + 0.5, boundaries[idx + 1])
+        timings.append(
+            {
+                "scene_id": sid,
+                "start": round(st, 3),
+                "speech_end": round(en, 3),
+                "end": round(en, 3),
+                "duration": round(en - st, 3),
+                "audio_file": str(wav_path),
+            }
+        )
+    return timings
+
+
 def generate_voiceover(
     plan_path: Path = CURRENT_PLAN_PATH,
     output_wav: Path = VOICEOVER_PATH,
     timings_path: Path = SCENE_TIMINGS_PATH,
 ) -> dict[str, Any]:
-    """Generate per-scene Hindi narration via Gemini 3.8 TTS and stitch voiceover.wav."""
+    """Generate Hindi narration via Gemini 3.8 TTS (single-pass for Shorts to stay fast & avoid RPM limits)."""
     ensure_workspace()
     config = load_config()
     plan = load_json(plan_path)
-    scenes = plan.get("scenes") or []
+    scenes = [s for s in (plan.get("scenes") or []) if str(s.get("narration_hindi", "")).strip()]
     if not scenes:
         raise RuntimeError("current_plan.json has no scenes to narrate.")
 
@@ -172,7 +231,7 @@ def generate_voiceover(
     fallback_model = str(gemini_cfg.get("tts_fallback_model", "gemini-3.8-flash-lite-tts"))
     voice_name = str(gemini_cfg.get("tts_voice", "Charon"))
     sample_rate = int(gemini_cfg.get("tts_sample_rate", 24000))
-    max_retries = int(gemini_cfg.get("max_retries", 4))
+    max_retries = int(gemini_cfg.get("max_retries", 2))
     base_delay = float(gemini_cfg.get("retry_base_delay_sec", 2.5))
     gap_sec = float(gemini_cfg.get("scene_audio_gap_sec", 0.18))
     target_lufs = float(audio_cfg.get("voice_lufs", -16.0))
@@ -191,21 +250,63 @@ def generate_voiceover(
         old_txt.unlink(missing_ok=True)
 
     # Gemini 3.8 TTS uses v1beta API surface
-    client = get_genai_client(api_version="v1beta", timeout_ms=40_000)
+    client = get_genai_client(api_version="v1beta", timeout_ms=90_000)
 
+    output_wav.parent.mkdir(parents=True, exist_ok=True)
+    full_script_text = " ... ".join(str(s["narration_hindi"]).strip() for s in scenes)
+
+    # Fast single-pass mode when total script is concise (Shorts & short updates <= ~1800 chars)
+    if len(full_script_text) <= 1800:
+        logger.info(
+            "Single-pass TTS for %d scenes (%d chars, %s | voice=%s)...",
+            len(scenes),
+            len(full_script_text),
+            model_name,
+            voice_name,
+        )
+        raw_full = SCENE_AUDIO_DIR / "full_raw.wav"
+        _synthesize_scene_wav(
+            client=client,
+            model_name=model_name,
+            fallback_model=fallback_model,
+            voice_name=voice_name,
+            text=full_script_text,
+            style_prompt=base_direction,
+            out_raw_wav=raw_full,
+            sample_rate=sample_rate,
+            max_retries=max_retries,
+            base_delay=base_delay,
+        )
+        _normalize_scene_wav(raw_full, output_wav, target_lufs=target_lufs)
+        total_dur = get_media_duration(output_wav)
+        if total_dur <= 0.5:
+            raise RuntimeError(f"Single-pass TTS produced invalid duration: {total_dur:.2f}s")
+        timings = _compute_proportional_scene_timings(output_wav, scenes, total_dur)
+        timing_doc = {
+            "voiceover_path": str(output_wav),
+            "total_duration_sec": round(total_dur, 3),
+            "sample_rate": sample_rate,
+            "voice_name": voice_name,
+            "model": model_name,
+            "mode": "single_pass",
+            "scenes": timings,
+        }
+        save_json(timings_path, timing_doc)
+        logger.info("Single-pass voiceover ready: %s (%.2fs, %d scenes)", output_wav.name, total_dur, len(timings))
+        emit_ci_notice(f"Single-pass TTS OK: {total_dur:.1f}s across {len(timings)} scenes")
+        return timing_doc
+
+    # Multi-batch mode for longer documentaries (>1800 chars)
     silence_wav = SCENE_AUDIO_DIR / "_gap.wav"
     _generate_silence_wav(silence_wav, gap_sec, sample_rate=sample_rate)
 
     concat_list: list[Path] = []
-    timings: list[dict[str, Any]] = []
+    timings = []
     cursor = 0.0
 
     for idx, scene in enumerate(scenes, start=1):
         sid = int(scene.get("scene_id", idx))
         narration = str(scene.get("narration_hindi", "")).strip()
-        if not narration:
-            continue
-
         scene_style = str(scene.get("scene_voice_style", "")).strip()
         combined_style = f"{base_direction}; {scene_style}" if scene_style else base_direction
 
@@ -230,12 +331,10 @@ def generate_voiceover(
         if dur <= 0.1:
             raise RuntimeError(f"Scene {sid} audio rendered invalid duration: {dur:.3f}s")
 
-        # Keep clean scene audio in concat list
         start_t = round(cursor, 3)
         end_t = round(cursor + dur, 3)
         concat_list.append(clean_wav)
 
-        # Add inter-scene breath except after final scene
         if idx < len(scenes) and gap_sec > 0:
             concat_list.append(silence_wav)
             cursor = end_t + gap_sec
@@ -255,8 +354,6 @@ def generate_voiceover(
             }
         )
         logger.info("  -> Scene %02d duration: %.2fs (timeline %.2f -> %.2f)", sid, dur, start_t, scene_total_end)
-        if idx == 1 or idx == len(scenes):
-            emit_ci_notice(f"TTS scene {idx}/{len(scenes)} OK ({dur:.1f}s)")
 
     # Stitch all scene WAV files seamlessly via FFmpeg concat demuxer
     concat_file = SCENE_AUDIO_DIR / "concat.txt"
@@ -265,7 +362,6 @@ def generate_voiceover(
             safe_p = str(wav_path.resolve()).replace("\\", "/").replace("'", r"'\''")
             f.write(f"file '{safe_p}'\n")
 
-    output_wav.parent.mkdir(parents=True, exist_ok=True)
     run_ffmpeg(
         [
             "-f", "concat",
@@ -286,6 +382,7 @@ def generate_voiceover(
         "sample_rate": sample_rate,
         "voice_name": voice_name,
         "model": model_name,
+        "mode": "per_scene",
         "scenes": timings,
     }
     save_json(timings_path, timing_doc)
