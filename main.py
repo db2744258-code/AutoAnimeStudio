@@ -16,7 +16,7 @@ from typing import Optional
 
 from analytics_fetcher import fetch_analytics
 from avatar_animator import render_avatar_overlay
-from media_fetcher import fetch_and_prepare_media
+from media_fetcher import fetch_and_prepare_media, fetch_scene_character_media
 from news_fetcher import fetch_latest_news
 from script_generator import generate_script_plan
 from style_parser import parse_style_guide
@@ -87,6 +87,7 @@ def run_pipeline(
     news_url: Optional[str] = None,
     refresh_style: bool = False,
     enforce_daily_limit: bool = False,
+    topic_query: Optional[str] = None,
 ) -> dict[str, Optional[str]]:
     """Run AutoAnimeStudio pipeline end-to-end starting from `from_step`."""
     ensure_workspace()
@@ -131,7 +132,32 @@ def run_pipeline(
     if _should_run("news"):
         logger.info("[2/10] Fetching latest anime news & fan feedback...")
         emit_ci_notice("[2/10] Fetching latest anime news")
-        news_item = fetch_latest_news(override_url=news_url)
+        if topic_query:
+            import requests as _rq
+            from utils import CURRENT_NEWS_PATH as _CN, save_json as _sj, utc_now_iso as _un
+            _q = topic_query.strip()
+            _r = _rq.get("https://api.jikan.moe/v4/anime", params={"q": _q, "limit": 1, "order_by": "popularity"}, timeout=15)
+            _data = (_r.json().get("data") or [{}])[0] if _r.status_code == 200 else {}
+            _img = (_data.get("images", {}).get("jpg", {}).get("large_image_url") or _data.get("images", {}).get("jpg", {}).get("image_url") or "")
+            _title = _data.get("title") or _q
+            news_item = {
+                "title": f"{_title} Big Update & Latest Hype",
+                "url": _data.get("url") or f"https://myanimelist.net/search/all?q={_q.replace(' ', '+')}",
+                "source": "MyAnimeList / Official Update",
+                "published_at": _un(),
+                "published_ts": 0.0,
+                "summary": (_data.get("synopsis") or f"Latest major update and fan hype around {_title}.")[:600],
+                "body_excerpt": (_data.get("synopsis") or "")[:1200],
+                "image_urls": [_img] if _img else [],
+                "score": 95.0,
+                "fan_feedback": {"community_threads": [], "mal_context": {"title": _title, "score": _data.get("score"), "members": _data.get("members"), "studios": [st.get("name") for st in (_data.get("studios") or [])]}, "sentiment_summary": f"Massive hype among Indian anime fans for {_title}."},
+                "anime_name": _title,
+                "anime_match_tokens": [w.lower() for w in _q.split() if len(w) >= 3][:4],
+                "fetched_at": _un(),
+            }
+            _sj(_CN, news_item)
+        else:
+            news_item = fetch_latest_news(override_url=news_url)
         emit_ci_notice(f"News selected: {str(news_item.get('title', ''))[:90]}")
 
     if _should_run("analytics"):
@@ -155,6 +181,12 @@ def run_pipeline(
         emit_ci_notice("[6/10] Generating Gemini Hindi voiceover")
         vo_info = generate_voiceover()
         emit_ci_notice(f"Voiceover ready: {vo_info.get('total_duration_sec', 0):.1f}s")
+        logger.info("[6.5/10] Fetching exact per-scene character/anime background photos...")
+        try:
+            matched = fetch_scene_character_media()
+            emit_ci_notice(f"Scene visuals matched: {len(matched)} scenes")
+        except Exception as _mexc:
+            logger.warning("Per-scene visual match skipped: %s", _mexc)
 
     avatar_overlay: Optional[Path] = AVATAR_OVERLAY_PATH if AVATAR_OVERLAY_PATH.exists() else None
     if _should_run("avatar"):
@@ -203,6 +235,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Validate YouTube upload payload without publishing")
     parser.add_argument("--from-step", choices=STEP_ORDER, default="style", help="Resume pipeline from a specific stage")
     parser.add_argument("--news-url", default=None, help="Target a specific anime news article URL")
+    parser.add_argument("--topic", default=None, help="Force a specific anime topic (e.g. Jujutsu Kaisen)")
     parser.add_argument("--refresh-style", action="store_true", help="Force re-parse of style_guide.pdf")
     parser.add_argument("--enforce-daily-limit", action="store_true", help="Exit cleanly if max_uploads_per_day is reached")
     parser.add_argument("--check-env", action="store_true", help="Inspect FFmpeg, API key, OAuth2, and avatar setup")
@@ -220,6 +253,7 @@ def main() -> int:
             news_url=args.news_url,
             refresh_style=args.refresh_style,
             enforce_daily_limit=args.enforce_daily_limit,
+            topic_query=args.topic,
         )
         return 0
     except Exception as exc:
