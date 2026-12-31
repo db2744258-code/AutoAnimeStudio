@@ -11,6 +11,12 @@
       "url": "https://myanimelist.net/news/75097560?_location=rss",
       "covered_at": "2026-12-31T11:44:28.583562+00:00",
       "video_id": "ACnSdRyvx-Q"
+    },
+    {
+      "title": "'Monogatari Series: Off & Monster Season' New Episode 'Yoimonogatari: Mayoi Snail' in Production",
+      "url": "https://myanimelist.net/news/75116406?_location=rss",
+      "covered_at": "2026-12-31T19:20:28.017119+00:00",
+      "video_id": "Y4OosEUD_XA"
     }
   ],
   "uploads": [
@@ -33,6 +39,16 @@
       "uploaded_at": "2026-12-31T11:44:28.583562+00:00",
       "local_date": "2026-12-31",
       "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20261231_171428_black_clover_final_season_officially_announced_s"
+    },
+    {
+      "video_id": "Y4OosEUD_XA",
+      "youtube_url": "https://youtu.be/Y4OosEUD_XA",
+      "title": "Monogatari Series New Episode Yoimonogatari Announced! #Shorts",
+      "format": "shorts",
+      "privacy_status": "public",
+      "uploaded_at": "2026-12-31T19:20:28.017119+00:00",
+      "local_date": "2027-01-01",
+      "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20270101_005028_monogatari_series_new_episode_yoimonogatari_anno"
     }
   ]
 }
