@@ -250,7 +250,7 @@ def generate_voiceover(
         old_txt.unlink(missing_ok=True)
 
     # Gemini 3.8 TTS uses v1beta API surface
-    client = get_genai_client(api_version="v1beta", timeout_ms=90_000)
+    client = get_genai_client(api_version="v1beta", timeout_ms=45_000)
 
     output_wav.parent.mkdir(parents=True, exist_ok=True)
     full_script_text = " ... ".join(str(s["narration_hindi"]).strip() for s in scenes)
