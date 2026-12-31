@@ -1,5 +1,5 @@
 @echo off
-title AutoAnimeStudio - Run Once & Upload
+title AutoAnimeStudio - Run Once and Upload
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\activate.bat" (
