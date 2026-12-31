@@ -31,9 +31,10 @@ concurrency:
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 12
     env:
       TZ: Asia/Kolkata
+      PYTHONUNBUFFERED: "1"
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
     steps:
@@ -84,8 +85,18 @@ jobs:
               ARGS="$ARGS --dry-run"
             fi
           fi
-          echo "Running: python main.py $ARGS"
-          python main.py $ARGS
+          echo "Running: python -u main.py $ARGS"
+          python -u main.py $ARGS
+
+      - name: Report tail of automation.log on failure
+        if: failure() || cancelled()
+        run: |
+          if [ -f automation.log ]; then
+            LAST=$(tail -n 12 automation.log | tr '\n' ' | ' | cut -c1-450)
+            echo "::error::automation.log tail: $LAST"
+          else
+            echo "::warning::No automation.log created."
+          fi
 
       - name: Save updated history.json back to repo (prevents duplicate uploads)
         if: success()
