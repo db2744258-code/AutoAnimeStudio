@@ -517,6 +517,116 @@ def fetch_and_prepare_media(
     return manifest
 
 
+
+
+def _jikan_fetch_character_or_anime_image(query: str, jikan_base: str, timeout: int = 10) -> Optional[str]:
+    """Fetch matching character or anime official image URL from Jikan/MyAnimeList."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    for endpoint in ("characters", "anime"):
+        try:
+            resp = requests.get(
+                f"{jikan_base}/{endpoint}",
+                params={"q": q, "limit": 1},
+                headers={"User-Agent": USER_AGENT},
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                rows = resp.json().get("data") or []
+                if rows:
+                    imgs = rows[0].get("images") or {}
+                    jpg = imgs.get("jpg") or {}
+                    url = jpg.get("large_image_url") or jpg.get("image_url")
+                    if url:
+                        return str(url)
+        except Exception as exc:
+            logger.debug("Jikan %s lookup skipped for '%s': %s", endpoint, q, exc)
+    return None
+
+
+def fetch_scene_character_media(
+    plan_path: Optional[Path] = None,
+    manifest_path: Path = MEDIA_MANIFEST_PATH,
+) -> dict[str, str]:
+    """After script + audio exist, fetch matching character/anime photo per scene and render Ken Burns clip."""
+    import time as _time
+    from utils import CURRENT_PLAN_PATH as _PLAN_PATH
+
+    ensure_workspace()
+    config = load_config()
+    p_path = plan_path or _PLAN_PATH
+    if not p_path.exists() or not manifest_path.exists():
+        return {}
+    plan = load_json(p_path, default={})
+    manifest = load_json(manifest_path, default={})
+    scenes = plan.get("scenes") or []
+    width = int(manifest.get("width", 1080))
+    height = int(manifest.get("height", 1920))
+    fps = int(manifest.get("fps", 30))
+    jikan_base = config.get("news", {}).get("jikan_api_base", "https://api.jikan.moe/v4").rstrip("/")
+    style = load_json(STYLE_CONFIG_PATH, default={})
+    accent_hex = (
+        style.get("color_palette", {}).get("accent_primary")
+        or config.get("aesthetic", {}).get("accent_primary", "#FF2E54")
+    )
+    credit_text = config.get("channel", {}).get("source_credit_text", "Source: Official Media")
+
+    dl_dir = PREPARED_MEDIA_DIR / "_scene_chars"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+
+    url_cache: dict[str, Optional[str]] = {}
+    clip_cache: dict[str, str] = {}
+    scene_media_map: dict[str, str] = {}
+
+    for idx, sc in enumerate(scenes, start=1):
+        sid = str(int(sc.get("scene_id", idx)))
+        query = str(sc.get("visual_search_query", "")).strip()
+        if not query:
+            continue
+        q_key = query.lower()
+        if q_key in clip_cache:
+            scene_media_map[sid] = clip_cache[q_key]
+            continue
+
+        if q_key not in url_cache:
+            url_cache[q_key] = _jikan_fetch_character_or_anime_image(query, jikan_base)
+            _time.sleep(0.35)  # Gentle Jikan rate-limit spacing
+        img_url = url_cache[q_key]
+        if not img_url:
+            continue
+
+        h = hashlib.md5(img_url.encode("utf-8")).hexdigest()[:8]
+        img_path = dl_dir / f"char_{sid}_{h}.jpg"
+        clip_path = PREPARED_MEDIA_DIR / f"scene_char_{sid}_{h}.mp4"
+        if not clip_path.exists():
+            if not _download_image(img_url, img_path, timeout=12):
+                continue
+            try:
+                _transform_image_to_clip(
+                    img_path,
+                    clip_path,
+                    width,
+                    height,
+                    fps,
+                    duration_sec=4.0,
+                    accent_hex=accent_hex,
+                    credit_text=f"{query[:24]} | {credit_text}",
+                    direction_idx=idx,
+                )
+            except Exception as exc:
+                logger.warning("Failed transforming scene %s char clip (%s): %s", sid, query, exc)
+                continue
+        clip_cache[q_key] = str(clip_path)
+        scene_media_map[sid] = str(clip_path)
+        logger.info("Matched scene %s background to '%s' -> %s", sid, query, clip_path.name)
+
+    manifest["scene_media_map"] = scene_media_map
+    save_json(manifest_path, manifest)
+    logger.info("Per-scene character media ready: %d/%d scenes matched.", len(scene_media_map), len(scenes))
+    return scene_media_map
+
+
 if __name__ == "__main__":
     m = fetch_and_prepare_media()
     logger.info("Manifest saved with hero_still=%s", m.get("hero_still"))
