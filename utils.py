@@ -356,7 +356,7 @@ def get_gemini_api_key() -> Optional[str]:
     return key
 
 
-def get_genai_client(api_version: Optional[str] = None, timeout_ms: int = 120_000):
+def get_genai_client(api_version: Optional[str] = None, timeout_ms: int = 45_000):
     """Create a configured google-genai Client.
 
     Use api_version="v1beta" for Gemini 3.8 TTS (`gemini-3.8-flash-tts`) and
