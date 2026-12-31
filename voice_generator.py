@@ -188,7 +188,7 @@ def generate_voiceover(
         old_txt.unlink(missing_ok=True)
 
     # Gemini 3.8 TTS uses v1beta API surface
-    client = get_genai_client(api_version="v1beta", timeout_ms=120_000)
+    client = get_genai_client(api_version="v1beta", timeout_ms=60_000)
 
     silence_wav = SCENE_AUDIO_DIR / "_gap.wav"
     _generate_silence_wav(silence_wav, gap_sec, sample_rate=sample_rate)
