@@ -52,40 +52,55 @@ def _synthesize_scene_wav(
     import time
 
     def _request_with_model(chosen_model: str) -> bytes:
+        import concurrent.futures
+
         t0 = time.monotonic()
-        interaction = client.interactions.create(
-            model=chosen_model,
-            input=[
-                {
-                    "type": "user_input",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": text,
-                            "annotations": [
-                                {
-                                    "type": "speech_metadata",
-                                    "style": style_prompt,
-                                }
-                            ],
-                        }
-                    ],
-                }
-            ],
-            response_format={"type": "audio"},
-            generation_config={
-                "speech_config": [
-                    {"voice": voice_name},
-                ]
-            },
-        )
+
+        def _invoke():
+            return client.interactions.create(
+                model=chosen_model,
+                input=[
+                    {
+                        "type": "user_input",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": text,
+                                "annotations": [
+                                    {
+                                        "type": "speech_metadata",
+                                        "style": style_prompt,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                response_format={"type": "audio"},
+                generation_config={
+                    "speech_config": [
+                        {"voice": voice_name},
+                    ]
+                },
+            )
+
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        fut = ex.submit(_invoke)
+        try:
+            interaction = fut.result(timeout=45)
+        except concurrent.futures.TimeoutError as exc:
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise TimeoutError(f"Hard 45s timeout on TTS model {chosen_model}") from exc
+        else:
+            ex.shutdown(wait=False)
+
         audio_out = getattr(interaction, "output_audio", None)
         if not audio_out or not getattr(audio_out, "data", None):
             raise RuntimeError(f"Gemini TTS ({chosen_model}) returned no audio data.")
         logger.info("  -> %s responded in %.1fs", chosen_model, time.monotonic() - t0)
         return base64.b64decode(audio_out.data)
 
-    capped_retries = min(2, max(1, max_retries))
+    capped_retries = 1
     try:
         audio_bytes = retry_call(
             lambda: _request_with_model(model_name),
