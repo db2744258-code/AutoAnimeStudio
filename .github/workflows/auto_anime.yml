@@ -92,7 +92,7 @@ jobs:
         if: failure() || cancelled()
         run: |
           if [ -f automation.log ]; then
-            LAST=$(tail -n 12 automation.log | tr '\n' ' | ' | cut -c1-450)
+            LAST=$(tail -n 10 automation.log | tr '\n' ' | ' | tail -c 450)
             echo "::error::automation.log tail: $LAST"
           else
             echo "::warning::No automation.log created."
