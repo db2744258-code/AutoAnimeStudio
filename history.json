@@ -1,4 +1,22 @@
 {
-  "covered_items": [],
-  "uploads": []
+  "covered_items": [
+    {
+      "title": "'Ao no Hako' Season 3 Announced",
+      "url": "https://myanimelist.net/news/75100974?_location=rss",
+      "covered_at": "2026-12-31T11:34:35.850901+00:00",
+      "video_id": "O5gtxSQMiVU"
+    }
+  ],
+  "uploads": [
+    {
+      "video_id": "O5gtxSQMiVU",
+      "youtube_url": "https://youtu.be/O5gtxSQMiVU",
+      "title": "Blue Box Season 3 Announced! 🔥 #Shorts",
+      "format": "shorts",
+      "privacy_status": "public",
+      "uploaded_at": "2026-12-31T11:34:35.850901+00:00",
+      "local_date": "2026-12-31",
+      "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20261231_170435_blue_box_season_3_announced_shorts"
+    }
+  ]
 }
