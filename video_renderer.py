@@ -123,6 +123,7 @@ def _build_base_visual_track(
     still_zooms = manifest.get("still_zooms") or []
     base_bg = Path(manifest.get("base_bg", ""))
     pool_all = clip_cuts + still_zooms
+    scene_media_map = manifest.get("scene_media_map") or {}
 
     seg_dir = TEMP_ASSETS_DIR / "_video_segs"
     seg_dir.mkdir(parents=True, exist_ok=True)
@@ -177,7 +178,8 @@ def _build_base_visual_track(
         # Enforce max static shot cap (never leave a single clip/still > max_static_sec)
         while remaining > 0.04:
             slice_dur = min(remaining, max(2.2, max_static_sec - 0.3))
-            src = _next_media(cue)
+            mapped = scene_media_map.get(str(sid))
+            src = Path(mapped) if (mapped and Path(mapped).exists()) else _next_media(cue)
             seg_out = seg_dir / f"seg_{seg_counter:03d}.mp4"
             if src and src.exists():
                 src_dur = get_media_duration(src)
