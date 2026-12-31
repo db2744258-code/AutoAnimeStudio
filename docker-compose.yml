@@ -1,0 +1,20 @@
+services:
+  auto-anime-studio:
+    build: .
+    container_name: auto_anime_studio
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Kolkata
+    volumes:
+      - ./config.json:/app/config.json
+      - ./history.json:/app/history.json
+      - ./client_secrets.json:/app/client_secrets.json:ro
+      - ./token.json:/app/token.json
+      - ./style_guide.pdf:/app/style_guide.pdf:ro
+      - ./avatar:/app/avatar
+      - ./raw_clips:/app/raw_clips
+      - ./generated_videos:/app/generated_videos
+      - ./uploaded_videos:/app/uploaded_videos
+      - ./automation.log:/app/automation.log
