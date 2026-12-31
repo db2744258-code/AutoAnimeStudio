@@ -85,10 +85,21 @@ def run_pipeline(
     from_step: str = "style",
     news_url: Optional[str] = None,
     refresh_style: bool = False,
+    enforce_daily_limit: bool = False,
 ) -> dict[str, Optional[str]]:
     """Run AutoAnimeStudio pipeline end-to-end starting from `from_step`."""
     ensure_workspace()
     config = load_config()
+    if enforce_daily_limit and not skip_upload and not dry_run:
+        max_per_day = int(config.get("youtube", {}).get("max_uploads_per_day", 5))
+        today_count = uploads_today_count()
+        if today_count >= max_per_day:
+            logger.info(
+                "Daily upload limit already reached (%d/%d). Skipping cloud run cleanly.",
+                today_count,
+                max_per_day,
+            )
+            return {"video_path": None, "meta_path": None, "thumbnail_path": None, "youtube_url": None}
     fmt = video_format or config.get("video", {}).get("default_format", "shorts")
     if fmt not in config["video"]["formats"]:
         raise ValueError(f"Unsupported format '{fmt}'. Choose: {list(config['video']['formats'].keys())}")
@@ -177,6 +188,7 @@ def main() -> int:
     parser.add_argument("--from-step", choices=STEP_ORDER, default="style", help="Resume pipeline from a specific stage")
     parser.add_argument("--news-url", default=None, help="Target a specific anime news article URL")
     parser.add_argument("--refresh-style", action="store_true", help="Force re-parse of style_guide.pdf")
+    parser.add_argument("--enforce-daily-limit", action="store_true", help="Exit cleanly if max_uploads_per_day is reached")
     parser.add_argument("--check-env", action="store_true", help="Inspect FFmpeg, API key, OAuth2, and avatar setup")
     args = parser.parse_args()
 
@@ -191,6 +203,7 @@ def main() -> int:
             from_step=args.from_step,
             news_url=args.news_url,
             refresh_style=args.refresh_style,
+            enforce_daily_limit=args.enforce_daily_limit,
         )
         return 0
     except Exception as exc:
