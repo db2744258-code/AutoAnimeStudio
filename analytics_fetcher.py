@@ -70,6 +70,20 @@ def get_youtube_credentials(config: Optional[dict[str, Any]] = None):
             creds = None
 
     if not creds or not creds.valid:
+        import os
+        import sys
+
+        is_headless = (
+            os.getenv("GITHUB_ACTIONS", "").lower() == "true"
+            or os.getenv("CI", "").lower() == "true"
+            or (sys.platform.startswith("linux") and not os.getenv("DISPLAY") and not os.getenv("WAYLAND_DISPLAY"))
+        )
+        if is_headless:
+            raise RuntimeError(
+                "Headless cloud environment detected and token.json is missing or expired. "
+                "Generate token.json once on your PC using login_youtube.bat and add its JSON "
+                "to the YOUTUBE_TOKEN_JSON secret."
+            )
         if not client_secrets.exists():
             raise FileNotFoundError(
                 f"Missing {client_secrets.name}. Download your YouTube OAuth2 Desktop App "
