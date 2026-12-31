@@ -27,6 +27,7 @@ from utils import (
     BASE_DIR,
     STYLE_GUIDE_PDF,
     check_ffmpeg_status,
+    emit_ci_notice,
     ensure_workspace,
     get_gemini_api_key,
     get_logger,
@@ -124,35 +125,46 @@ def run_pipeline(
 
     if _should_run("style"):
         logger.info("[1/10] Parsing style guide...")
+        emit_ci_notice("[1/10] Parsing style guide")
         parse_style_guide(force_refresh=refresh_style)
 
     if _should_run("news"):
         logger.info("[2/10] Fetching latest anime news & fan feedback...")
-        fetch_latest_news(override_url=news_url)
+        emit_ci_notice("[2/10] Fetching latest anime news")
+        news_item = fetch_latest_news(override_url=news_url)
+        emit_ci_notice(f"News selected: {str(news_item.get('title', ''))[:90]}")
 
     if _should_run("analytics"):
         logger.info("[3/10] Fetching YouTube channel analytics...")
+        emit_ci_notice("[3/10] Fetching YouTube analytics")
         fetch_analytics()
 
     if _should_run("media"):
         logger.info("[4/10] Preparing copyright-safe anime clips & stills...")
+        emit_ci_notice("[4/10] Preparing copyright-safe media")
         fetch_and_prepare_media(video_format=fmt)
 
     if _should_run("script"):
         logger.info("[5/10] Generating Hindi/Hinglish documentary script & plan...")
-        generate_script_plan(video_format=fmt)
+        emit_ci_notice("[5/10] Generating Hindi documentary script")
+        plan_item = generate_script_plan(video_format=fmt)
+        emit_ci_notice(f"Script ready: {str(plan_item.get('title', ''))[:90]} ({len(plan_item.get('scenes', []))} scenes)")
 
     if _should_run("voice"):
         logger.info("[6/10] Generating scene-by-scene Hindi voiceover (Gemini 3.8 TTS)...")
-        generate_voiceover()
+        emit_ci_notice("[6/10] Generating Gemini Hindi voiceover")
+        vo_info = generate_voiceover()
+        emit_ci_notice(f"Voiceover ready: {vo_info.get('total_duration_sec', 0):.1f}s")
 
     avatar_overlay: Optional[Path] = AVATAR_OVERLAY_PATH if AVATAR_OVERLAY_PATH.exists() else None
     if _should_run("avatar"):
         logger.info("[7/10] Animating lip-synced anime avatar overlay...")
+        emit_ci_notice("[7/10] Animating lip-synced avatar")
         avatar_overlay = render_avatar_overlay(video_format=fmt)
 
     if _should_run("thumbnail"):
         logger.info("[8/10] Generating 1280x720 high-contrast thumbnail...")
+        emit_ci_notice("[8/10] Generating thumbnail")
         thumb = generate_thumbnail()
         results["thumbnail_path"] = str(thumb)
 
@@ -160,6 +172,7 @@ def run_pipeline(
     out_meta: Optional[Path] = None
     if _should_run("render"):
         logger.info("[9/10] Compositing final MP4 documentary video...")
+        emit_ci_notice("[9/10] Rendering final MP4")
         out_vid, out_meta = render_final_video(
             avatar_overlay_path=avatar_overlay,
             video_format=fmt,
@@ -169,12 +182,15 @@ def run_pipeline(
 
     if _should_run("upload") and not skip_upload:
         logger.info("[10/10] Uploading video + thumbnail to YouTube...")
+        emit_ci_notice("[10/10] Uploading to YouTube")
         up = upload_video(video_path=out_vid, meta_path=out_meta, dry_run=dry_run)
         results["youtube_url"] = up.get("youtube_url")
+        emit_ci_notice(f"Upload result: {up.get('youtube_url') or up.get('status')}")
     elif skip_upload:
         logger.info("[10/10] Upload skipped (--skip-upload). Final files remain in generated_videos/.")
 
     logger.info("Pipeline finished successfully: %s", results)
+    emit_ci_notice(f"SUCCESS: {results}")
     return results
 
 
@@ -208,6 +224,7 @@ def main() -> int:
         return 0
     except Exception as exc:
         logger.exception("Pipeline aborted: %s", exc)
+        emit_ci_notice(f"Pipeline aborted: {exc}", level="error")
         return 1
 
 
