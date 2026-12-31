@@ -417,7 +417,9 @@ def render_avatar_overlay(
         fps,
         output_mov.name,
     )
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    stderr_log = output_mov.with_suffix(".ffmpeg.log")
+    stderr_f = stderr_log.open("wb")
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=stderr_f)
     assert proc.stdin is not None
 
     blank_bytes = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0)).tobytes()
@@ -531,12 +533,18 @@ def render_avatar_overlay(
             proc.stdin.write(frame.tobytes())
 
         proc.stdin.close()
-        stderr = proc.stderr.read() if proc.stderr else b""
         rc = proc.wait(timeout=180)
+        stderr_f.close()
         if rc != 0:
-            raise RuntimeError(f"FFmpeg avatar overlay encode failed ({rc}): {stderr.decode('utf-8', 'replace')[-800:]}")
+            err_txt = stderr_log.read_text(encoding="utf-8", errors="replace")[-800:] if stderr_log.exists() else ""
+            raise RuntimeError(f"FFmpeg avatar overlay encode failed ({rc}): {err_txt}")
+        stderr_log.unlink(missing_ok=True)
     except Exception:
         proc.kill()
+        try:
+            stderr_f.close()
+        except Exception:
+            pass
         raise
 
     logger.info("Avatar overlay ready: %s (%.2f MB)", output_mov.name, output_mov.stat().st_size / (1024 * 1024))
