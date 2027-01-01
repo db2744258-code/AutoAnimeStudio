@@ -420,44 +420,81 @@ def _wikimedia_fetch_image(query: str, used_urls: set[str], timeout: int = 10) -
     return None
 
 
+def _jikan_fetch_trailer_url(query: str, jikan_base: str, timeout: int = 10) -> Optional[str]:
+    """Fetch official YouTube trailer/PV URL from Jikan/MyAnimeList anime metadata."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    try:
+        resp = requests.get(
+            f"{jikan_base}/anime",
+            params={"q": q, "limit": 3},
+            headers={"User-Agent": USER_AGENT},
+            timeout=timeout,
+        )
+        if resp.status_code == 200:
+            for row in (resp.json().get("data") or []):
+                tr = row.get("trailer") or {}
+                yt_id = str(tr.get("youtube_id") or "").strip()
+                if yt_id:
+                    return f"https://www.youtube.com/watch?v={yt_id}"
+                url = str(tr.get("url") or "").strip()
+                if url and "youtube.com" in url:
+                    return url
+    except Exception as exc:
+        logger.debug("Jikan trailer lookup skipped for '%s': %s", q, exc)
+    return None
+
+
 def fetch_web_promo_clip_ytdlp(
     query: str,
     out_raw_mp4: Path,
-    timeout_sec: int = 45,
+    timeout_sec: int = 55,
+    direct_url: Optional[str] = None,
 ) -> Optional[tuple[Path, str]]:
     """Fetch a short official trailer/PV clip via yt-dlp (if installed & reachable).
 
-    Downloads lowest-bandwidth usable 720p/480p mp4 strictly <= 4 minutes long,
-    returns (path, source_label) or None on any error/unavailable network.
+    Tries exact official trailer URL first (when provided), otherwise YouTube search.
+    Downloads lowest-bandwidth usable <=720p mp4 strictly <= 5 minutes long,
+    returns (path, source_label) or None with visible warning log.
     """
     try:
         import yt_dlp  # noqa: F401
     except Exception:
+        logger.warning("yt-dlp not installed — cannot fetch web video clips.")
         return None
 
-    search_q = f"ytsearch2:{query} official trailer PV"
+    targets = []
+    if direct_url:
+        targets.append((direct_url, "Source: Official Trailer"))
+    targets.append((f"ytsearch3:{query} official trailer PV", "Source: Promotional Clip"))
+
     out_tmpl = str(out_raw_mp4.with_suffix(".%(ext)s"))
-    cmd = [
-        str(Path(__import__("sys").executable)),
-        "-m", "yt_dlp",
-        "--no-playlist",
-        "--quiet",
-        "--no-warnings",
-        "--match-filter", "duration > 10 & duration < 300",
-        "--max-downloads", "1",
-        "-f", "bv*[height<=720][ext=mp4]/b[height<=720][ext=mp4]/best[ext=mp4]",
-        "-o", out_tmpl,
-        search_q,
-    ]
-    try:
-        subprocess.run(cmd, timeout=timeout_sec, capture_output=True, check=False)
-        candidates = sorted(out_raw_mp4.parent.glob(f"{out_raw_mp4.stem}.*"))
-        for c in candidates:
-            if c.suffix.lower() in VIDEO_EXTS and c.stat().st_size > 20_000:
-                label = "Source: Official Trailer" if "trailer" in query.lower() or "pv" in query.lower() else "Source: Promotional Clip"
-                return c, label
-    except Exception as exc:
-        logger.debug("yt-dlp clip fetch skipped for '%s': %s", query, exc)
+    for target, label in targets:
+        cmd = [
+            str(Path(__import__("sys").executable)),
+            "-m", "yt_dlp",
+            "--no-playlist",
+            "--no-warnings",
+            "--extractor-args", "youtube:player_client=android,web",
+            "--match-filter", "duration > 10 & duration < 300",
+            "--max-downloads", "1",
+            "-f", "bv*[height<=720][ext=mp4]/b[height<=720][ext=mp4]/best[ext=mp4]",
+            "-o", out_tmpl,
+            target,
+        ]
+        try:
+            proc = subprocess.run(cmd, timeout=timeout_sec, capture_output=True, text=True, check=False)
+            candidates = sorted(out_raw_mp4.parent.glob(f"{out_raw_mp4.stem}.*"))
+            for c in candidates:
+                if c.suffix.lower() in VIDEO_EXTS and c.stat().st_size > 20_000:
+                    return c, label
+            err_tail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()[-240:]
+            logger.warning("yt-dlp returned no clip for '%s' (%s): %s", query, target[:48], err_tail or "empty")
+        except subprocess.TimeoutExpired:
+            logger.warning("yt-dlp timed out (%ds) for '%s' (%s)", timeout_sec, query, target[:48])
+        except Exception as exc:
+            logger.warning("yt-dlp clip fetch error for '%s': %s", query, exc)
     return None
 
 
@@ -726,29 +763,47 @@ def fetch_scene_media_map(
             query = raw_q_alt
         used_queries.add(q_norm)
 
-        # 1. Try short fair-use muted video clip via yt-dlp (if enabled & quota left)
+        # 1. Try short fair-use muted video clip via yt-dlp (official Jikan trailer URL first, then ytsearch)
         if allow_web_clips and web_clips_used < max_web_clips and str(sc.get("visual_cue", "")).upper() != "FEEDBACK_CARD":
             h_q = hashlib.md5(query.encode("utf-8")).hexdigest()[:8]
             raw_vid = dl_dir / f"web_raw_{sid}_{h_q}.mp4"
-            found = fetch_web_promo_clip_ytdlp(query, raw_vid, timeout_sec=35)
+            direct_tr_url = _jikan_fetch_trailer_url(query, jikan_base)
+            found = fetch_web_promo_clip_ytdlp(query, raw_vid, timeout_sec=55, direct_url=direct_tr_url)
             if found:
                 src_p, src_label = found
                 dur = get_media_duration(src_p)
                 if dur >= clip_min:
-                    cut_len = round(min(clip_max, max(clip_min, float(sc.get("duration_hint", 3.5)))), 2)
-                    start_t = min(max(1.0, dur * 0.2), max(0.0, dur - cut_len - 0.1))
-                    out_clip = PREPARED_MEDIA_DIR / f"scene_clip_{sid}_{h_q}.mp4"
-                    try:
-                        _transform_video_snippet(
-                            src_p, out_clip, start_t, cut_len, width, height, fps,
-                            accent_hex, src_label, blur_sigma, bg_darken,
-                        )
-                        scene_media_map[sid] = {"path": str(out_clip), "kind": "VIDEO_CLIP", "credit": src_label, "query": query}
+                    cut_len = round(min(clip_max, max(clip_min, float(sc.get("duration_hint", 3.8)))), 2)
+                    extra_cuts = manifest.setdefault("clip_cuts", [])
+                    primary_out: Optional[Path] = None
+                    for part_idx, ratio in enumerate((0.20, 0.55)):
+                        if part_idx == 1 and dur < cut_len * 2.5:
+                            break
+                        start_t = min(max(1.0, dur * ratio), max(0.0, dur - cut_len - 0.1))
+                        out_clip = PREPARED_MEDIA_DIR / f"scene_clip_{sid}_{part_idx}_{h_q}.mp4"
+                        try:
+                            _transform_video_snippet(
+                                src_p, out_clip, start_t, cut_len, width, height, fps,
+                                accent_hex, src_label, blur_sigma, bg_darken,
+                            )
+                            extra_cuts.append(
+                                {
+                                    "path": str(out_clip),
+                                    "kind": "CLIP_CUT",
+                                    "source_file": src_p.name,
+                                    "duration_sec": cut_len,
+                                    "credit": src_label,
+                                }
+                            )
+                            if primary_out is None:
+                                primary_out = out_clip
+                        except Exception as exc:
+                            logger.warning("Scene %s web clip slice %d failed: %s", sid, part_idx, exc)
+                    if primary_out is not None:
+                        scene_media_map[sid] = {"path": str(primary_out), "kind": "VIDEO_CLIP", "credit": src_label, "query": query}
                         web_clips_used += 1
                         logger.info("Scene %s mapped to web clip (%s): %s", sid, src_label, query)
                         continue
-                    except Exception as exc:
-                        logger.debug("Scene %s web clip transform failed: %s", sid, exc)
 
         # 2. Fallback cleanly to matching official high-res image (Jikan/MAL -> Wikimedia)
         img_url = _jikan_fetch_image(query, jikan_base, used_urls)
