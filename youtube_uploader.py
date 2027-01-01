@@ -134,11 +134,34 @@ def upload_video(
         status_body["privacyStatus"] = "private"
         status_body["publishAt"] = publish_at
 
+    import re as _re
+
+    def _sanitize_yt_tags(raw: list[Any], cap_cost: int = 420, max_count: int = 18) -> list[str]:
+        out: list[str] = []
+        seen_t: set[str] = set()
+        used = 0
+        for t in raw:
+            c = _re.sub(r"[^A-Za-z0-9\s\-]", "", str(t or ""))
+            c = _re.sub(r"\s+", " ", c).strip(" -")
+            if not c or len(c) < 2 or len(c) > 35:
+                continue
+            low = c.lower()
+            if low in seen_t:
+                continue
+            cost = len(c) + (2 if " " in c else 0) + (1 if out else 0)
+            if used + cost > cap_cost or len(out) >= max_count:
+                continue
+            seen_t.add(low)
+            out.append(c)
+            used += cost
+        return out
+
+    safe_tags = _sanitize_yt_tags(list(meta.get("tags") or []))
     body: dict[str, Any] = {
         "snippet": {
             "title": str(meta.get("title", "Anime News Update"))[:100],
             "description": str(meta.get("description", ""))[:4950],
-            "tags": list(meta.get("tags") or [])[:30],
+            "tags": safe_tags,
             "categoryId": str(meta.get("categoryId") or yt_cfg.get("category_id", "24")),
             "defaultLanguage": str(meta.get("defaultLanguage") or yt_cfg.get("default_language", "hi")),
         },
@@ -181,7 +204,13 @@ def upload_video(
                 pct = int(status.progress() * 100)
                 logger.info("Upload progress: %d%%", pct)
         except HttpError as exc:
-            if exc.resp.status in (500, 502, 503, 504) and retry < max_retries:
+            err_txt = str(exc)
+            if exc.resp.status == 400 and "invalidTags" in err_txt and retry < 2:
+                retry += 1
+                logger.warning("YouTube rejected tags (invalidTags) — retrying upload with safe minimal tags.")
+                body["snippet"]["tags"] = ["anime news hindi", "anime updates", "Sugoivox Hindi"]
+                request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+            elif exc.resp.status in (500, 502, 503, 504) and retry < max_retries:
                 retry += 1
                 wait = 2 ** retry
                 logger.warning("Transient HTTP %s during upload — retrying in %ds (%d/%d).", exc.resp.status, wait, retry, max_retries)
