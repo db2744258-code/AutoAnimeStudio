@@ -156,18 +156,21 @@ def build_seo_tags(
     seen: set[str] = set()
     used = 0
     for tag in candidates:
-        clean = re.sub(r"\s+", " ", (tag or "").strip(" #,|"))
-        if not clean or len(clean) < 2 or len(clean) > 60:
+        # Strip characters YouTube Data API rejects in snippet.tags (<, >, &, quotes, emojis, etc.)
+        clean = re.sub(r"[^A-Za-z0-9\s\-]", "", tag or "")
+        clean = re.sub(r"\s+", " ", clean).strip(" -")
+        if not clean or len(clean) < 2 or len(clean) > 35:
             continue
         low = clean.lower()
         if low in seen:
             continue
-        added_cost = len(clean) + (1 if final_tags else 0)
-        if used + added_cost > max_chars:
+        # YouTube counts +2 quote chars for multi-word tags + 1 comma separator
+        yt_cost = len(clean) + (2 if " " in clean else 0) + (1 if final_tags else 0)
+        if used + yt_cost > min(420, max_chars) or len(final_tags) >= 18:
             continue
         seen.add(low)
         final_tags.append(clean)
-        used += added_cost
+        used += yt_cost
     return final_tags
 
 
