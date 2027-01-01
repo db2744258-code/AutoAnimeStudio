@@ -15,6 +15,7 @@ on:
         options:
           - shorts
           - documentary
+          - both
       dry_run:
         description: "Dry run (do not publish to YouTube)"
         required: false
@@ -92,18 +93,17 @@ jobs:
             if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
               ARGS="$ARGS --dry-run"
             fi
-            if [ -n "${{ github.event.inputs.topic }}" ]; then
-              echo "Topic override: $TOPIC_INPUT"
-            fi
+          else
+            # Automatically alternate Shorts -> Long Documentary -> Shorts using history.json
+            NEXT_FMT=$(python -c "import json, os; h=json.load(open('history.json')) if os.path.exists('history.json') else {}; u=h.get('uploads') or []; print('documentary' if (u and u[-1].get('format')=='shorts') else 'shorts')")
+            echo "Auto-selected alternating format: $NEXT_FMT"
+            ARGS="$ARGS --format $NEXT_FMT"
           fi
-          echo "Running: if [ -n "${TOPIC_INPUT:-}" ]; then
-            python -u main.py $ARGS --topic "$TOPIC_INPUT"
-          else
-            python -u main.py $ARGS
-          fi"
           if [ -n "${TOPIC_INPUT:-}" ]; then
+            echo "Running: python -u main.py $ARGS --topic $TOPIC_INPUT"
             python -u main.py $ARGS --topic "$TOPIC_INPUT"
           else
+            echo "Running: python -u main.py $ARGS"
             python -u main.py $ARGS
           fi
 
