@@ -24,6 +24,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
+from seo_generator import generate_seo_metadata
 from utils import (
     CURRENT_NEWS_PATH,
     CURRENT_PLAN_PATH,
@@ -66,6 +67,8 @@ PLAN_SCHEMA: dict[str, Any] = {
                     "scene_id": {"type": "integer"},
                     "segment": {"type": "string"},
                     "chapter_badge": {"type": "string"},
+                    "topic_label": {"type": "string"},
+                    "visual_search_query": {"type": "string"},
                     "narration_hindi": {"type": "string"},
                     "subtitle_text": {"type": "string"},
                     "visual_cue": {
@@ -86,7 +89,6 @@ PLAN_SCHEMA: dict[str, Any] = {
                         "type": "string",
                         "enum": ["idle", "talking", "shocked", "excited"],
                     },
-                    "visual_search_query": {"type": "string"},
                     "scene_voice_style": {"type": "string"},
                     "duration_hint": {"type": "number"},
                 },
@@ -118,20 +120,59 @@ PLAN_SCHEMA: dict[str, Any] = {
 }
 
 
+def resolve_scene_badge(
+    segment: str,
+    raw_badge: str,
+    narration: str,
+    subtitle: str,
+    is_last: bool,
+    fmt_name: str,
+    config: dict[str, Any],
+) -> str:
+    """Sync top-left badge accurately with script section (no DEEP DIVE on blurbs, SUBSCRIBE/OUTRO on ending)."""
+    badges_cfg = config.get("badges", {})
+    seg_map: dict[str, str] = {str(k).upper(): str(v).upper() for k, v in (badges_cfg.get("segment_map") or {}).items()}
+    allow_deep_in_shorts = bool(badges_cfg.get("allow_deep_dive_in_shorts", False))
+    outro_kw = [str(k).lower() for k in (badges_cfg.get("outro_keywords") or ["subscribe", "follow", "like", "comment"])]
+
+    seg_u = (segment or "UPDATE").strip().upper()
+    badge_u = (raw_badge or "").strip().upper()
+    combined_low = f"{narration} {subtitle}".lower()
+
+    if is_last or seg_u in ("OUTRO", "CTA", "SUBSCRIBE", "ENDING") or any(k in combined_low for k in outro_kw):
+        return "SUBSCRIBE" if "subscribe" in combined_low or "सब्सक्राइब" in combined_low else "OUTRO"
+    if seg_u == "HOOK":
+        return seg_map.get("HOOK", "BREAKING UPDATE")
+    if "FEEDBACK" in seg_u or "REACTION" in seg_u:
+        return "FAN REACTION"
+    if seg_u in seg_map:
+        resolved = seg_map[seg_u]
+    elif badge_u:
+        resolved = badge_u
+    else:
+        resolved = "ANIME UPDATE"
+
+    if resolved == "DEEP DIVE" and fmt_name == "shorts" and not allow_deep_in_shorts:
+        resolved = "ANIME UPDATE"
+    if not is_last and seg_u not in ("HOOK", "INTRO") and resolved == "BREAKING UPDATE":
+        resolved = "ANIME UPDATE"
+    return resolved[:24]
+
+
 def _normalize_plan(
     plan: dict[str, Any],
     fmt_name: str,
     config: dict[str, Any],
     news: dict[str, Any],
 ) -> dict[str, Any]:
-    """Validate and enforce safe defaults on generated script plan."""
-    yt_cfg = config.get("youtube", {})
+    """Validate and enforce safe defaults, accurate badges, and SEO metadata on generated script plan."""
     max_static = float(config.get("video", {}).get("max_static_visual_sec", 4.5))
-    default_tags = list(yt_cfg.get("default_tags") or [])
+    yt_cfg = config.get("youtube", {})
 
-    scenes = plan.get("scenes") or []
+    scenes = [sc for sc in (plan.get("scenes") or []) if str(sc.get("narration_hindi", "")).strip()]
     cleaned_scenes: list[dict[str, Any]] = []
     for idx, sc in enumerate(scenes, start=1):
+        is_last = idx == len(scenes)
         cue = str(sc.get("visual_cue", "STILL_ZOOM")).upper()
         if cue not in VALID_VISUAL_CUES:
             cue = "STILL_ZOOM"
@@ -140,9 +181,10 @@ def _normalize_plan(
         if pos not in VALID_AVATAR_POSITIONS:
             pos = "bottom_right"
 
-        trans = str(sc.get("avatar_transition", "slide")).lower()
-        if trans not in VALID_AVATAR_TRANSITIONS:
-            trans = "slide"
+        # Enforce smooth non-glitchy transitions for consistent host presentation
+        trans = str(sc.get("avatar_transition", "fade")).lower()
+        if trans not in ("fade", "slide", "none"):
+            trans = "fade"
 
         expr = str(sc.get("avatar_expression", "talking")).lower()
         if expr not in VALID_AVATAR_EXPRESSIONS:
@@ -153,14 +195,29 @@ def _normalize_plan(
 
         narration = str(sc.get("narration_hindi", "")).strip()
         subtitle = str(sc.get("subtitle_text", narration)).strip()
-        if not narration:
-            continue
+        seg = str(sc.get("segment", "UPDATE")).strip().upper()
+        if idx == 1:
+            seg = "HOOK"
+        elif is_last and seg not in ("OUTRO", "CTA", "SUBSCRIBE"):
+            seg = "OUTRO"
+
+        badge = resolve_scene_badge(
+            segment=seg,
+            raw_badge=str(sc.get("chapter_badge", "")),
+            narration=narration,
+            subtitle=subtitle,
+            is_last=is_last,
+            fmt_name=fmt_name,
+            config=config,
+        )
 
         cleaned_scenes.append(
             {
                 "scene_id": idx,
-                "segment": str(sc.get("segment", "UPDATE")).strip().upper(),
-                "chapter_badge": str(sc.get("chapter_badge", "BREAKING UPDATE")).strip().upper()[:26],
+                "segment": seg,
+                "chapter_badge": badge,
+                "topic_label": str(sc.get("topic_label", "")).strip(),
+                "visual_search_query": str(sc.get("visual_search_query", "")).strip(),
                 "narration_hindi": narration,
                 "subtitle_text": subtitle,
                 "visual_cue": cue,
@@ -169,43 +226,20 @@ def _normalize_plan(
                 "avatar_position": pos,
                 "avatar_transition": trans,
                 "avatar_expression": expr,
-                "visual_search_query": str(sc.get("visual_search_query", "")).strip(),
                 "scene_voice_style": str(sc.get("scene_voice_style", "")).strip(),
                 "duration_hint": round(dur, 2),
             }
         )
 
-    # Ensure dynamic variety: never leave avatar static or missing on every scene
-    if cleaned_scenes:
-        cleaned_scenes[0]["segment"] = "HOOK"
-        if cleaned_scenes[0]["avatar_transition"] == "none":
-            cleaned_scenes[0]["avatar_transition"] = "pop_zoom"
-
-    # Merge unique tags and keep within YouTube's 500-char safety limit
-    raw_tags = list(plan.get("tags") or []) + default_tags
-    unique_tags: list[str] = []
-    seen_low: set[str] = set()
-    total_chars = 0
-    for t in raw_tags:
-        t_clean = str(t).strip()
-        if not t_clean or t_clean.lower() in seen_low:
-            continue
-        if total_chars + len(t_clean) + 1 > 460:
-            break
-        seen_low.add(t_clean.lower())
-        unique_tags.append(t_clean)
-        total_chars += len(t_clean) + 1
-
-    # Shorten title to YouTube's 100-char limit
-    title = str(plan.get("title", news.get("title", "Anime News Update"))).strip()[:100]
-    description = str(plan.get("description", "")).strip()
-    source_line = f"\n\nSource: {news.get('source', 'Official Announcement')} ({news.get('url', '')})"
-    credit_note = (
-        "\nDisclaimer: Visuals are transformed short promotional excerpts used for "
-        "news reporting, commentary, and fan discussion (Fair Use)."
-    )
-    if news.get("url") and news["url"] not in description:
-        description = (description + source_line + credit_note)[:4900]
+    # Optional link to matching full-length documentary video (for Shorts CTA & description)
+    related_long_url = str(news.get("related_long_url") or plan.get("related_long_url") or "").strip()
+    if related_long_url and fmt_name == "shorts" and cleaned_scenes:
+        cta_line = "पूरी video देखने के लिए नीचे दिए गए link पर click करो, नहीं तो channel पर जाकर full video देख लो!"
+        cta_sub = "Full video: neeche link click karo ya channel dekho!"
+        last = cleaned_scenes[-1]
+        if "link" not in last["narration_hindi"].lower() and "full video" not in last["subtitle_text"].lower():
+            last["narration_hindi"] = f"{last['narration_hindi'].rstrip('.! ')}! {cta_line}"
+            last["subtitle_text"] = cta_sub
 
     # Always keep thumbnail concept punchy (2-4 words)
     thumb_words = str(plan.get("thumbnail_concept", "BIG ANIME NEWS")).strip().split()
@@ -218,9 +252,6 @@ def _normalize_plan(
             "source_news_title": news.get("title", ""),
             "source_news_url": news.get("url", ""),
             "source_name": news.get("source", ""),
-            "title": title,
-            "description": description,
-            "tags": unique_tags,
             "categoryId": str(yt_cfg.get("category_id", "24")),
             "privacyStatus": str(yt_cfg.get("privacy_status", "private")),
             "publishAt": str(yt_cfg.get("publish_at", "")).strip() or None,
@@ -228,6 +259,18 @@ def _normalize_plan(
             "scenes": cleaned_scenes,
         }
     )
+
+    seo = generate_seo_metadata(
+        plan=plan,
+        news=news,
+        config=config,
+        related_long_url=related_long_url or None,
+    )
+    plan["title"] = seo["title"]
+    plan["description"] = seo["description"]
+    plan["tags"] = seo["tags"]
+    plan["hashtags"] = seo["hashtags"]
+    plan["chapters"] = seo["chapters"]
     return plan
 
 
@@ -238,6 +281,7 @@ def generate_script_plan(
     style_path: Path = STYLE_CONFIG_PATH,
     history_path: Path = HISTORY_PATH,
     output_path: Path = CURRENT_PLAN_PATH,
+    related_long_url: Optional[str] = None,
 ) -> dict[str, Any]:
     """Generate `current_plan.json` using Gemini (`gemini-helium`) structured output."""
     ensure_workspace()
@@ -249,6 +293,9 @@ def generate_script_plan(
     max_dur = int(fmt_cfg.get("max_duration_sec", 58))
 
     news = load_json(news_path)
+    if related_long_url:
+        news = dict(news)
+        news["related_long_url"] = related_long_url
     analytics = load_json(analytics_path, default={})
     style = load_json(style_path, default={})
     history = load_json(history_path, default={"covered_items": []})
@@ -257,10 +304,9 @@ def generate_script_plan(
     fan_fb = news.get("fan_feedback") or {}
 
     gemini_cfg = config.get("gemini", {})
-    model_name = str(gemini_cfg.get("text_model", "gemini-3.5-flash-lite"))
-    fallback_model = str(gemini_cfg.get("text_fallback_model", "gemini-helium"))
-    max_retries = min(2, int(gemini_cfg.get("max_retries", 2)))
-    base_delay = float(gemini_cfg.get("retry_base_delay_sec", 2.0))
+    model_name = gemini_cfg.get("text_model", "gemini-helium")
+    max_retries = int(gemini_cfg.get("max_retries", 4))
+    base_delay = float(gemini_cfg.get("retry_base_delay_sec", 2.5))
 
     format_instructions = (
         f"Format: YouTube Shorts (1080x1920 vertical), total spoken duration {min_dur}-{max_dur} seconds, "
@@ -287,6 +333,7 @@ Details: {news.get("body_excerpt", "")[:1600]}
 Sentiment Snapshot: {fan_fb.get("sentiment_summary", "High hype among anime fans")}
 MAL Stats: {fan_fb.get("mal_context")}
 Community Threads: {fan_fb.get("community_threads")}
+Recent Viewer Comments on Our Channel: {analytics.get("top_comments", [])}
 
 === CHANNEL ANALYTICS INSIGHTS ===
 Best Keywords: {analytics.get("top_keywords", [])}
@@ -308,25 +355,26 @@ Badges: {style.get("typography", {}).get("badge_labels", ["BREAKING UPDATE", "FA
    - Structure MUST include:
      - HOOK (0-4s): explosive newsroom curiosity question or shocking official reveal!
      - BREAKDOWN: verified facts (what officially happened, studio/director/dates, what's confirmed vs rumor, and what comes next).
-     - FAN REACTION: include at least 1-2 scenes with `visual_cue="FEEDBACK_CARD"` highlighting real fan hype/ratings/theories using `feedback_card_headline` and `feedback_card_body`.
-     - OUTRO / CTA: sharp question for comments + subscribe callout.
+     - FAN REACTION: include at least 1-2 scenes with `visual_cue="FEEDBACK_CARD"` highlighting real fan hype/ratings/theories — and if Recent Viewer Comments exist, directly mention a viewer's comment/topic using `feedback_card_headline` and `feedback_card_body`.
+     - OUTRO / CTA: {"sharp ending telling viewers: 'Puri video dekhne ke liye neeche diye gaye link par click karo, nahi to channel par jaakar full video dekh lo!'" if fmt_name == "shorts" else "sharp question for comments + mention that viewer-requested anime topics will be covered next + subscribe callout."}
 2. `narration_hindi`: Natural spoken Hindi in Devanagari mixed with crisp English anime names/terms (e.g., "Season 3", "Trailer", "Release Date", "Studio MAPPA") optimized for Google AI Studio (Gemini 3.8 TTS) expressive narration!
 3. `subtitle_text`: Punchy short Hinglish (Roman script, easy to read cleanly across ALL fonts without missing Devanagari glyphs, max 50-65 chars per scene for Shorts).
 4. SINGLE CONSISTENT HOST AVATAR: Keep the exact same channel host avatar throughout. Vary `avatar_position` naturally across scenes (`center`, `bottom_left`, `bottom_right`, `left_half`, `right_half`, and use `hidden` on intense `CLIP_CUT` scenes so that anime's official visual shines!).
-5. Vary `avatar_transition` (`slide`, `fade`, `pop_zoom`, `glitch`, `speedline_dash`, `none`) matching the emotion — e.g. `glitch` or `speedline_dash` on big reveals, `pop_zoom` on hook, `slide` on transitions.
+5. Use smooth `avatar_transition` (`fade`, `slide`, `none`) keeping the host facing one consistent direction (never flip horizontally).
 6. Set `avatar_expression` (`shocked`, `excited`, `talking`, `idle`) appropriately.
-7. `thumbnail_concept`: EXACTLY 2-4 ultra-punchy uppercase English/Hinglish words (e.g., "IT'S FINALLY BACK!", "SEASON 3 CONFIRMED", "HUGE ANIME SHOCK").
-8. `title`: High-CTR Hindi/Hinglish curiosity title (<75 chars recommended; add #Shorts if Shorts format).
-9. `voice_direction`: Rich Google AI Studio TTS acting cue for an authoritative, gripping Hindi anime news documentary anchor (pace, intensity, dramatic pause cues).
-10. `visual_search_query`: For EVERY scene, provide the EXACT English anime or character name spoken in that scene (e.g., "Yuji Itadori Jujutsu Kaisen", "Yuta Okkotsu", "Ryomen Sukuna", "Gojo Satoru", "Blue Box Taiki") so the media fetcher shows that exact character/anime photo in the background!
-11. Never fabricate release dates or facts not present in the news item; if unconfirmed, clearly say "official confirmation ka wait hai".
+7. Set `visual_search_query` and `topic_label` for EVERY scene with the EXACT anime/character/topic name spoken in that scene (e.g., "Joya no Kane Japan temple bell", "Blue Archive New Year PV", "Hirayasumi Gen Hoshino", "Lucky Star 20th Anniversary", "DanMachi Year of the Sheep") so no image is repeated across unrelated news segments!
+8. `chapter_badge` must accurately match the segment: HOOK -> "BREAKING UPDATE", short news blurbs -> "ANIME UPDATE" (NEVER "DEEP DIVE" in Shorts), fan reaction -> "FAN REACTION", outro/CTA -> "SUBSCRIBE" or "OUTRO".
+9. `thumbnail_concept`: EXACTLY 2-4 ultra-punchy uppercase English/Hinglish words (e.g., "IT'S FINALLY BACK!", "SEASON 3 CONFIRMED", "HUGE ANIME SHOCK").
+10. `title`: 60-70 char hook-driven SEO title front-loaded with main anime keyword (+ #Shorts for Shorts format).
+11. `voice_direction`: Rich Google AI Studio TTS acting cue for an authoritative, gripping Hindi anime news documentary anchor (pace, intensity, dramatic pause cues).
+12. Never fabricate release dates or facts not present in the news item; if unconfirmed, clearly say "official confirmation ka wait hai".
 """
 
-    client = get_genai_client()
+    client = get_genai_client(timeout_ms=300_000)
 
-    def _call(chosen_model: str) -> dict[str, Any]:
+    def _call() -> dict[str, Any]:
         interaction = client.interactions.create(
-            model=chosen_model,
+            model=model_name,
             input=prompt,
             response_format={
                 "type": "text",
@@ -337,14 +385,7 @@ Badges: {style.get("typography", {}).get("badge_labels", ["BREAKING UPDATE", "FA
         return extract_json_object(interaction.output_text or "")
 
     logger.info("Generating %s Hindi documentary script via %s...", fmt_name, model_name)
-    try:
-        raw_plan = retry_call(lambda: _call(model_name), max_retries=max_retries, base_delay=base_delay, logger=logger, label="script_generator")
-    except Exception as exc:
-        if fallback_model and fallback_model != model_name:
-            logger.warning("Primary script model %s failed (%s) — trying fallback %s.", model_name, exc, fallback_model)
-            raw_plan = retry_call(lambda: _call(fallback_model), max_retries=1, base_delay=base_delay, logger=logger, label="script_generator_fallback")
-        else:
-            raise
+    raw_plan = retry_call(_call, max_retries=max_retries, base_delay=base_delay, logger=logger, label="script_generator")
     plan = _normalize_plan(raw_plan, fmt_name, config, news)
     save_json(output_path, plan)
     logger.info(
