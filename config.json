@@ -22,11 +22,11 @@
         "clip_duration_min_sec": 2.0,
         "clip_duration_max_sec": 4.5,
         "layout_mode": "vertical_shorts",
-        "avatar_placement": "bottom_right_bubble",
-        "avatar_scale_ratio": 0.24,
-        "content_area_top_ratio": 0.11,
-        "content_area_bottom_ratio": 0.78,
-        "subtitle_y_ratio": 0.86,
+        "avatar_placement": "bottom_left_transparent",
+        "avatar_scale_ratio": 0.22,
+        "content_area_top_ratio": 0.14,
+        "content_area_bottom_ratio": 0.62,
+        "subtitle_y_ratio": 0.68,
         "show_duplicate_backdrop_headline": false
       },
       "documentary": {
@@ -264,7 +264,7 @@
       "SUBSCRIBE"
     ],
     "font_path": "",
-    "subtitle_font_size_shorts": 52,
+    "subtitle_font_size_shorts": 44,
     "subtitle_font_size_documentary": 42
   },
   "youtube": {
