@@ -1,17 +1,27 @@
 """Module 4: media_fetcher.py
 
-Gathers official promo stills/key visuals linked to `current_news.json` and/or
-short snippets from `raw_clips/`. Automatically applies copyright-safe documentary
-transformations using FFmpeg (plus stylized Pillow fallback backdrops when no
-remote image or clip is reachable):
-  - Max 2-4 second cuts
-  - Completely muted original audio (-an)
-  - Smooth Ken Burns zoom/pan
-  - Slight crop (removes edge logos/watermarks)
-  - Dark moody vignette / color grade / documentary border
-  - "Source: Official Trailer" credit watermark
+Global two-layer media preparation & dynamic per-segment asset sourcing:
+  - TWO-LAYER FIT/CONTAIN LAYOUT (zero aggressive cropping!):
+      * Background layer: scaled-up, blurred, darkened copy of the media
+      * Foreground layer: full original image/video centered using fit/contain
+        so artwork and embedded text (e.g. "HAPPY HERO'S YEAR 2027") are NEVER cut off
+  - Dynamic top-right source credit badge:
+      * Static images -> "Source: Official Illustration"
+      * Trailer clips -> "Source: Official Trailer"
+      * Promotional clips -> "Source: Promotional Clip"
+      * Original backdrop -> "Sugoivox Hindi Original"
+  - Word-wrapped centered headline on documentary backdrop (max 85% width),
+    automatically hidden when `show_duplicate_backdrop_headline` is false
+  - Per-segment visual mapping (`fetch_scene_media_map`):
+      * Never repeats the same image across unrelated news segments
+      * Maps exact anime/character/topic names (including special mappings like
+        Joya no Kane, Blue Archive, Hirayasumi/Gen Hoshino, Lucky Star 20th
+        Anniversary, DanMachi / Year of the Sheep)
+      * Attempts short 2-5s muted fair-use video clips via `yt-dlp` from official
+        trailers/PVs (respecting clip length limits & copyright-safe fallback to
+        matching official images from Jikan/MAL/web)
 
-Saves all transformed assets to `temp_assets/prepared_media/` and writes
+Saves transformed assets to `temp_assets/prepared_media/` and writes
 `temp_assets/media_manifest.json`.
 """
 
@@ -19,6 +29,10 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
+import subprocess
+import textwrap
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -27,6 +41,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from utils import (
     CURRENT_NEWS_PATH,
+    CURRENT_PLAN_PATH,
     MEDIA_MANIFEST_PATH,
     PREPARED_MEDIA_DIR,
     RAW_CLIPS_DIR,
@@ -47,7 +62,7 @@ logger = get_logger("media_fetcher")
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) AutoAnimeStudio/1.0 Safari/537.36"
+    "AppleWebKit/537.36 (KHTML, like Gecko) AutoAnimeStudio/2.0 Safari/537.36"
 )
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
@@ -64,23 +79,21 @@ def _escape_drawtext(text: str) -> str:
 
 
 def _escape_fontfile(path_str: str) -> str:
-    # FFmpeg on Windows handles forward slashes cleanly with escaped drive colon
     return path_str.replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
 
 
 def _download_image(url: str, dest: Path, timeout: int = 15) -> bool:
     try:
         resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
-        if resp.status_code != 200 or len(resp.content) < 8_000:
+        if resp.status_code != 200 or len(resp.content) < 6_000:
             return False
         ctype = resp.headers.get("Content-Type", "").lower()
-        if "image" not in ctype and not any(url.lower().endswith(ext) for ext in IMAGE_EXTS):
+        if "image" not in ctype and not any(url.lower().split("?")[0].endswith(ext) for ext in IMAGE_EXTS):
             return False
         dest.write_bytes(resp.content)
-        # Verify valid raster image & minimum usable dimensions
         with Image.open(dest) as img:
             w, h = img.size
-            if w < 320 or h < 200:
+            if w < 260 or h < 180:
                 dest.unlink(missing_ok=True)
                 return False
             img.convert("RGB").save(dest.with_suffix(".jpg"), "JPEG", quality=92)
@@ -99,9 +112,10 @@ def create_documentary_backdrop(
     height: int,
     style: dict[str, Any],
     seed: int = 0,
-    title_hint: str = "ANIME NEWS BRIEF",
+    title_hint: str = "",
+    max_width_ratio: float = 0.85,
 ) -> Path:
-    """Create a dark moody anime news documentary card with halftone & speedlines."""
+    """Create a dark moody anime news documentary card with 85%-max-width wrapped headline."""
     palette = style.get("color_palette", {})
     c_top = hex_to_rgb(palette.get("bg_top", "#090B16"), (9, 11, 22))
     c_bot = hex_to_rgb(palette.get("bg_bottom", "#150D26"), (21, 13, 38))
@@ -111,7 +125,6 @@ def create_documentary_backdrop(
     img = Image.new("RGB", (width, height), c_top)
     draw = ImageDraw.Draw(img, "RGBA")
 
-    # Vertical moody gradient
     for y in range(0, height, 4):
         t = y / max(1, height - 1)
         r = int(c_top[0] + (c_bot[0] - c_top[0]) * t)
@@ -119,7 +132,6 @@ def create_documentary_backdrop(
         b = int(c_top[2] + (c_bot[2] - c_top[2]) * t)
         draw.rectangle([0, y, width, y + 4], fill=(r, g, b, 255))
 
-    # Glowing radial accent halo
     glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
     rng = random.Random(seed)
@@ -131,19 +143,17 @@ def create_documentary_backdrop(
     img = Image.alpha_composite(img.convert("RGBA"), glow)
     draw = ImageDraw.Draw(img, "RGBA")
 
-    # Subtle halftone grid
     dot_step = max(22, width // 46)
     for y in range(0, height, dot_step):
         for x in range(0, width, dot_step):
             dist = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-            alpha = max(6, min(32, int(36 * (dist / max(width, height)))))
+            alpha = max(6, min(30, int(34 * (dist / max(width, height)))))
             draw.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(255, 255, 255, alpha))
 
-    # Diagonal manga speedlines
-    for _ in range(32):
+    for _ in range(28):
         angle_offset = rng.randint(-width // 2, width)
-        alpha = rng.randint(14, 42)
-        lw = rng.randint(2, 6)
+        alpha = rng.randint(12, 36)
+        lw = rng.randint(2, 5)
         col = c_acc1 if rng.random() > 0.35 else c_acc2
         draw.line(
             [(angle_offset, height), (angle_offset + int(width * 0.45), 0)],
@@ -151,23 +161,62 @@ def create_documentary_backdrop(
             width=lw,
         )
 
-    # Documentary subtle framing border
     pad = max(24, width // 36)
-    draw.rectangle([pad, pad, width - pad, height - pad], outline=(*c_acc1, 140), width=4)
-    draw.rectangle([pad + 12, pad + 12, width - pad - 12, height - pad - 12], outline=(*c_acc2, 65), width=2)
+    draw.rectangle([pad, pad, width - pad, height - pad], outline=(*c_acc1, 130), width=4)
+    draw.rectangle([pad + 12, pad + 12, width - pad - 12, height - pad - 12], outline=(*c_acc2, 60), width=2)
 
-    # Subtle watermark headline
+    # Strict 85%-max-width centered auto word-wrapped headline (only when title_hint is non-empty)
     font_path = find_display_font()
-    if font_path and title_hint:
+    if font_path and title_hint.strip():
         try:
-            fnt = ImageFont.truetype(font_path, size=max(26, width // 26))
-            draw.text((pad + 34, height // 2 - 20), title_hint[:34].upper(), font=fnt, fill=(255, 255, 255, 28))
+            max_px = int(width * min(0.85, max(0.5, max_width_ratio)))
+            clean_title = re.sub(r"\s+", " ", title_hint.upper().strip())
+            fsize = max(24, width // 22)
+            fnt = ImageFont.truetype(font_path, size=fsize)
+
+            # Shrink slightly or wrap strictly until every line fits inside max_px
+            lines: list[str] = []
+            for _ in range(5):
+                chars_per_line = max(10, int(max_px / max(1.0, fsize * 0.62)))
+                cand = textwrap.wrap(clean_title, width=chars_per_line)[:3]
+                if not cand:
+                    cand = [clean_title[:20]]
+                widest = max(draw.textbbox((0, 0), ln, font=fnt)[2] for ln in cand)
+                if widest <= max_px:
+                    lines = cand
+                    break
+                fsize = max(20, int(fsize * 0.86))
+                fnt = ImageFont.truetype(font_path, size=fsize)
+                lines = cand
+
+            line_h = int(fsize * 1.28)
+            start_y = (height - line_h * len(lines)) // 2
+            for idx, ln in enumerate(lines):
+                bb = draw.textbbox((0, 0), ln, font=fnt)
+                tw = bb[2] - bb[0]
+                tx = max(pad + 20, (width - tw) // 2)
+                draw.text((tx, start_y + idx * line_h), ln, font=fnt, fill=(255, 255, 255, 42))
         except Exception:
             pass
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.convert("RGB").save(out_path, "JPEG", quality=92)
     return out_path
+
+
+def _credit_drawtext_filter(width: int, credit_text: str) -> str:
+    font_path = find_display_font()
+    if not (font_path and credit_text):
+        return ""
+    esc_font = _escape_fontfile(str(font_path))
+    esc_txt = _escape_drawtext(credit_text)
+    fsize = max(18, width // 54)
+    return (
+        f",drawtext=fontfile='{esc_font}':text='{esc_txt}':"
+        f"fontsize={fsize}:fontcolor=white@0.88:"
+        f"box=1:boxcolor=black@0.58:boxborderw=8:"
+        f"x=w-tw-28:y=28"
+    )
 
 
 def _transform_image_to_clip(
@@ -180,64 +229,41 @@ def _transform_image_to_clip(
     accent_hex: str,
     credit_text: str,
     direction_idx: int = 0,
+    blur_sigma: int = 28,
+    bg_darken: float = -0.22,
 ) -> Path:
-    """Apply copyright-safe Ken Burns zoom/pan, crop, dark grade, border & credit."""
-    total_frames = max(1, int(round(duration_sec * fps)))
-    # Slight pre-crop + zoompan inside oversized canvas so pan never hits black edges
-    oversize_w = int(width * 1.18)
-    oversize_h = int(height * 1.18)
-    # Keep even dimensions for libx264
-    oversize_w += oversize_w % 2
-    oversize_h += oversize_h % 2
+    """Two-layer fit/contain layout: blurred scaled background + full uncropped foreground."""
+    border_col = hex_to_ffmpeg_color(accent_hex, 0.72)
+    credit_filter = _credit_drawtext_filter(width, credit_text)
 
-    mode = direction_idx % 4
-    if mode == 0:  # Slow dramatic zoom-in
-        z_expr = "min(zoom+0.0022,1.16)"
-        x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = "ih/2-(ih/zoom/2)"
-    elif mode == 1:  # Slow zoom-out
-        z_expr = "if(lte(on,1),1.15,max(1.02,zoom-0.0020))"
-        x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = "ih/2-(ih/zoom/2)"
-    elif mode == 2:  # Left-to-right pan with gentle zoom
-        z_expr = "1.12"
-        x_expr = f"(iw-iw/zoom)*on/{total_frames}"
-        y_expr = "ih/2-(ih/zoom/2)"
-    else:  # Right-to-left pan with gentle zoom
-        z_expr = "1.12"
-        x_expr = f"(iw-iw/zoom)*(1-on/{total_frames})"
-        y_expr = "ih/2-(ih/zoom/2)"
+    # Subtle gentle foreground drift/zoom WITHOUT cropping edges or text
+    fg_w = int(width * 0.94)
+    fg_h = int(height * (0.68 if height > width else 0.84))
+    fg_w -= fg_w % 2
+    fg_h -= fg_h % 2
 
-    border_col = hex_to_ffmpeg_color(accent_hex, 0.78)
-    font_path = find_display_font()
-    credit_filter = ""
-    if font_path and credit_text:
-        esc_font = _escape_fontfile(str(font_path))
-        esc_txt = _escape_drawtext(credit_text)
-        fsize = max(20, width // 54)
-        credit_filter = (
-            f",drawtext=fontfile='{esc_font}':text='{esc_txt}':"
-            f"fontsize={fsize}:fontcolor=white@0.78:"
-            f"box=1:boxcolor=black@0.48:boxborderw=8:"
-            f"x=w-tw-34:y=34"
-        )
+    # Position foreground cleanly inside safe area (above subtitles in 9:16)
+    fg_y_expr = "(H-h)/2-H*0.04" if height > width else "(H-h)/2-H*0.03"
 
-    vf = (
-        f"scale={oversize_w}:{oversize_h}:force_original_aspect_ratio=increase,"
-        f"crop={oversize_w}:{oversize_h},"
-        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={total_frames}:s={width}x{height}:fps={fps},"
-        f"eq=contrast=1.08:brightness=-0.04:saturation=1.12,"
-        f"vignette=PI/4.5,"
-        f"drawbox=x=16:y=16:w=iw-32:h=ih-32:color={border_col}:t=4"
+    fc = (
+        f"[0:v]split=2[bg_in][fg_in];"
+        f"[bg_in]scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},gblur=sigma={blur_sigma},eq=brightness={bg_darken:.2f}:saturation=0.85[bg];"
+        f"[fg_in]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease,"
+        f"pad=iw+8:ih+8:4:4:color={border_col}[fg];"
+        f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr},"
+        f"eq=contrast=1.04:saturation=1.06,"
+        f"drawbox=x=12:y=12:w=iw-24:h=ih-24:color={border_col}:t=3"
         f"{credit_filter},"
-        f"format=yuv420p"
+        f"fps={fps},format=yuv420p[vout]"
     )
 
     run_ffmpeg(
         [
             "-loop", "1",
             "-i", str(image_path),
-            "-vf", vf,
+            "-filter_complex", fc,
+            "-map", "[vout]",
             "-t", f"{duration_sec:.3f}",
             "-an",
             "-c:v", "libx264",
@@ -261,32 +287,30 @@ def _transform_video_snippet(
     fps: int,
     accent_hex: str,
     credit_text: str,
+    blur_sigma: int = 28,
+    bg_darken: float = -0.22,
 ) -> Path:
-    """Extract a muted 2-4s copyright-safe anime snippet with slight crop, zoom, grade & credit."""
-    # Slight 6% crop removes edge broadcaster bugs/letterboxing
-    border_col = hex_to_ffmpeg_color(accent_hex, 0.80)
-    font_path = find_display_font()
-    credit_filter = ""
-    if font_path and credit_text:
-        esc_font = _escape_fontfile(str(font_path))
-        esc_txt = _escape_drawtext(credit_text)
-        fsize = max(20, width // 54)
-        credit_filter = (
-            f",drawtext=fontfile='{esc_font}':text='{esc_txt}':"
-            f"fontsize={fsize}:fontcolor=white@0.82:"
-            f"box=1:boxcolor=black@0.52:boxborderw=8:"
-            f"x=w-tw-34:y=34"
-        )
+    """Extract a muted 2-5s clip using TWO-LAYER fit/contain (blurred bg + full uncropped video)."""
+    border_col = hex_to_ffmpeg_color(accent_hex, 0.78)
+    credit_filter = _credit_drawtext_filter(width, credit_text)
 
-    vf = (
-        f"crop=iw*0.92:ih*0.92:iw*0.04:ih*0.04,"
-        f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-        f"crop={width}:{height},"
-        f"eq=contrast=1.10:brightness=-0.03:saturation=1.14,"
-        f"vignette=PI/4.2,"
-        f"drawbox=x=16:y=16:w=iw-32:h=ih-32:color={border_col}:t=4"
+    fg_w = int(width * 0.96)
+    fg_h = int(height * (0.68 if height > width else 0.84))
+    fg_w -= fg_w % 2
+    fg_h -= fg_h % 2
+    fg_y_expr = "(H-h)/2-H*0.04" if height > width else "(H-h)/2-H*0.03"
+
+    fc = (
+        f"[0:v]split=2[bg_in][fg_in];"
+        f"[bg_in]scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},gblur=sigma={blur_sigma},eq=brightness={bg_darken:.2f}:saturation=0.85[bg];"
+        f"[fg_in]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease,"
+        f"pad=iw+8:ih+8:4:4:color={border_col}[fg];"
+        f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr},"
+        f"eq=contrast=1.06:saturation=1.08,"
+        f"drawbox=x=12:y=12:w=iw-24:h=ih-24:color={border_col}:t=3"
         f"{credit_filter},"
-        f"fps={fps},format=yuv420p"
+        f"fps={fps},format=yuv420p[vout]"
     )
 
     run_ffmpeg(
@@ -294,8 +318,9 @@ def _transform_video_snippet(
             "-ss", f"{max(0.0, start_sec):.3f}",
             "-i", str(src_video),
             "-t", f"{cut_sec:.3f}",
-            "-an",  # Strictly mute original trailer audio for copyright safety
-            "-vf", vf,
+            "-an",  # Strictly mute original audio for copyright safety
+            "-filter_complex", fc,
+            "-map", "[vout]",
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "22",
@@ -307,15 +332,122 @@ def _transform_video_snippet(
     return out_mp4
 
 
+def _resolve_special_query(query: str, config: dict[str, Any]) -> str:
+    """Apply special segment mappings from config.json (e.g. Anime New Year 2027 Special)."""
+    q = (query or "").strip()
+    low = q.lower()
+    specials: dict[str, str] = config.get("media", {}).get("special_segment_queries") or {}
+    for key, mapped_q in specials.items():
+        if key.lower() in low:
+            return str(mapped_q)
+    return q
+
+
+def _jikan_fetch_image(query: str, jikan_base: str, used_urls: set[str], timeout: int = 10) -> Optional[str]:
+    """Search Jikan/MyAnimeList characters then anime endpoints, avoiding already-used URLs."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    for endpoint in ("characters", "anime"):
+        try:
+            resp = requests.get(
+                f"{jikan_base}/{endpoint}",
+                params={"q": q, "limit": 4},
+                headers={"User-Agent": USER_AGENT},
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                rows = resp.json().get("data") or []
+                for row in rows:
+                    jpg = (row.get("images") or {}).get("jpg") or {}
+                    url = jpg.get("large_image_url") or jpg.get("image_url")
+                    if url and str(url) not in used_urls:
+                        return str(url)
+        except Exception as exc:
+            logger.debug("Jikan %s lookup skipped for '%s': %s", endpoint, q, exc)
+    return None
+
+
+def _wikimedia_fetch_image(query: str, used_urls: set[str], timeout: int = 10) -> Optional[str]:
+    """Fallback public-domain/CC image lookup via Wikimedia Commons API (great for temples/bells/landmarks)."""
+    try:
+        resp = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrnamespace": 6,
+                "gsrlimit": 5,
+                "prop": "imageinfo",
+                "iiprop": "url|mime",
+                "iiurlwidth": 1280,
+                "format": "json",
+            },
+            headers={"User-Agent": USER_AGENT},
+            timeout=timeout,
+        )
+        if resp.status_code == 200:
+            pages = (resp.json().get("query") or {}).get("pages") or {}
+            for page in pages.values():
+                info = (page.get("imageinfo") or [{}])[0]
+                mime = str(info.get("mime", "")).lower()
+                if not mime.startswith("image/") or "svg" in mime:
+                    continue
+                url = str(info.get("thumburl") or info.get("url") or "")
+                if url and url not in used_urls:
+                    return url
+    except Exception as exc:
+        logger.debug("Wikimedia lookup skipped for '%s': %s", query, exc)
+    return None
+
+
+def fetch_web_promo_clip_ytdlp(
+    query: str,
+    out_raw_mp4: Path,
+    timeout_sec: int = 45,
+) -> Optional[tuple[Path, str]]:
+    """Fetch a short official trailer/PV clip via yt-dlp (if installed & reachable).
+
+    Downloads lowest-bandwidth usable 720p/480p mp4 strictly <= 4 minutes long,
+    returns (path, source_label) or None on any error/unavailable network.
+    """
+    try:
+        import yt_dlp  # noqa: F401
+    except Exception:
+        return None
+
+    search_q = f"ytsearch2:{query} official trailer PV"
+    out_tmpl = str(out_raw_mp4.with_suffix(".%(ext)s"))
+    cmd = [
+        str(Path(__import__("sys").executable)),
+        "-m", "yt_dlp",
+        "--no-playlist",
+        "--quiet",
+        "--no-warnings",
+        "--match-filter", "duration > 10 & duration < 300",
+        "--max-downloads", "1",
+        "-f", "bv*[height<=720][ext=mp4]/b[height<=720][ext=mp4]/best[ext=mp4]",
+        "-o", out_tmpl,
+        search_q,
+    ]
+    try:
+        subprocess.run(cmd, timeout=timeout_sec, capture_output=True, check=False)
+        candidates = sorted(out_raw_mp4.parent.glob(f"{out_raw_mp4.stem}.*"))
+        for c in candidates:
+            if c.suffix.lower() in VIDEO_EXTS and c.stat().st_size > 20_000:
+                label = "Source: Official Trailer" if "trailer" in query.lower() or "pv" in query.lower() else "Source: Promotional Clip"
+                return c, label
+    except Exception as exc:
+        logger.debug("yt-dlp clip fetch skipped for '%s': %s", query, exc)
+    return None
+
+
 def _matches_current_anime(path: Path, raw_root: Path, tokens: list[str], min_match: int = 1) -> bool:
-    """Return True if a raw_clips file or subfolder matches the current news anime."""
     if not tokens:
         return False
-    import re as _re
-
     rel_str = str(path.relative_to(raw_root)).lower()
-    norm = _re.sub(r"[^a-z0-9]+", " ", rel_str)
-    # Require token hits in filename or anime subfolder name
+    norm = re.sub(r"[^a-z0-9]+", " ", rel_str)
     hits = sum(1 for tok in tokens if len(tok) >= 3 and tok in norm)
     return hits >= max(1, min_match)
 
@@ -325,29 +457,41 @@ def fetch_and_prepare_media(
     news_path: Path = CURRENT_NEWS_PATH,
     output_manifest: Path = MEDIA_MANIFEST_PATH,
 ) -> dict[str, Any]:
-    """Download promo visuals, cut ONLY matching anime raw clips, transform copyright-safe assets."""
+    """Prepare two-layer uncropped visuals + matching raw trailer cuts with dynamic source badges."""
     ensure_workspace()
     config = load_config()
     fmt_name = video_format or config.get("video", {}).get("default_format", "shorts")
-    fmt_cfg = config["video"]["formats"][fmt_name]
+    vid_cfg = config["video"]
+    fmt_cfg = vid_cfg["formats"][fmt_name]
     media_cfg = config.get("media", {})
+    ch_cfg = config.get("channel", {})
+
     strict_topic = bool(media_cfg.get("strict_topic_media_only", True))
     min_token_match = int(media_cfg.get("min_token_match_for_raw_clips", 1))
-    max_topic_images = int(media_cfg.get("max_topic_images", 10))
+    max_topic_images = int(media_cfg.get("max_topic_images", 12))
+    blur_sigma = int(vid_cfg.get("bg_blur_sigma", 28))
+    bg_darken = float(vid_cfg.get("bg_darken", -0.22))
+    show_dup_headline = bool(fmt_cfg.get("show_duplicate_backdrop_headline", False)) and not bool(
+        vid_cfg.get("headline_remove_when_subtitled", True)
+    )
+    max_headline_w_ratio = float(vid_cfg.get("headline_max_width_ratio", 0.85))
 
     width = int(fmt_cfg["width"])
     height = int(fmt_cfg["height"])
     fps = int(fmt_cfg.get("fps", 30))
     cut_min = float(fmt_cfg.get("clip_duration_min_sec", 2.0))
-    cut_max = float(fmt_cfg.get("clip_duration_max_sec", 3.8))
-    credit_text = config.get("channel", {}).get("source_credit_text", "Source: Official Trailer")
+    cut_max = float(fmt_cfg.get("clip_duration_max_sec", 4.5))
+
+    credit_img = str(ch_cfg.get("source_credit_image", "Source: Official Illustration"))
+    credit_trailer = str(ch_cfg.get("source_credit_video_trailer", "Source: Official Trailer"))
+    credit_orig = str(ch_cfg.get("source_credit_original", "Sugoivox Hindi Original"))
+
     style = load_json(STYLE_CONFIG_PATH, default={})
     accent_hex = (
         style.get("color_palette", {}).get("accent_primary")
         or config.get("aesthetic", {}).get("accent_primary", "#FF2E54")
     )
 
-    # Clear previous prepared media files
     for old in PREPARED_MEDIA_DIR.glob("*"):
         if old.is_file():
             old.unlink(missing_ok=True)
@@ -357,28 +501,22 @@ def fetch_and_prepare_media(
     image_urls: list[str] = list(news.get("image_urls") or [])
     match_tokens: list[str] = [str(t).lower() for t in (news.get("anime_match_tokens") or [])]
     if not match_tokens:
-        import re as _re
-
         match_tokens = [
             w.lower()
-            for w in _re.findall(r"[A-Za-z0-9]{4,}", title_hint)
+            for w in re.findall(r"[A-Za-z0-9]{4,}", title_hint)
             if w.lower() not in {"anime", "news", "season", "trailer", "official", "update", "reveal", "reveals"}
         ][:5]
 
     raw_images: list[Path] = []
     skipped_raw_images: list[str] = []
-    # 1. Include user-provided stills in raw_clips/ (strictly ONLY matching the current news anime)
     for p in sorted(RAW_CLIPS_DIR.rglob("*")):
         if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
             continue
         if strict_topic and not _matches_current_anime(p, RAW_CLIPS_DIR, match_tokens, min_token_match):
             skipped_raw_images.append(str(p.relative_to(RAW_CLIPS_DIR)))
-            logger.info("Skipping unrelated raw still (strict topic mode): %s", p.name)
             continue
         raw_images.append(p)
-        logger.info("Matched topic-specific raw still: %s", p.relative_to(RAW_CLIPS_DIR))
 
-    # 2. Download official promo stills linked to current_news.json (article + exact MAL gallery)
     dl_dir = PREPARED_MEDIA_DIR / "_downloads"
     dl_dir.mkdir(parents=True, exist_ok=True)
     for old in dl_dir.glob("*"):
@@ -391,7 +529,6 @@ def fetch_and_prepare_media(
             raw_images.append(dest)
             logger.info("Downloaded promo still for '%s': %s", title_hint[:40], dest.name)
 
-    # 3. If fewer than 3 visuals exist for this anime, fill ONLY with neutral documentary backdrops (never other anime)
     if len(raw_images) < 3:
         needed = 3 - len(raw_images)
         for i in range(needed):
@@ -402,17 +539,15 @@ def fetch_and_prepare_media(
                 height=height,
                 style=style,
                 seed=100 + i,
-                title_hint=title_hint,
+                title_hint=title_hint if show_dup_headline else "",
+                max_width_ratio=max_headline_w_ratio,
             )
             raw_images.append(bg_path)
-            logger.info("Generated neutral documentary backdrop (no other anime): %s", bg_path.name)
 
-    # Save primary hero still for thumbnail_generator.py
     hero_still = PREPARED_MEDIA_DIR / "hero_still.jpg"
     with Image.open(raw_images[0]) as im:
         im.convert("RGB").save(hero_still, "JPEG", quality=93)
 
-    # 4. Prepare 2-4s copyright-safe video cuts from raw_clips/ (STRICTLY matching this anime only!)
     prepared_clips: list[dict[str, Any]] = []
     matched_raw_videos: list[Path] = []
     skipped_raw_videos: list[str] = []
@@ -421,19 +556,15 @@ def fetch_and_prepare_media(
             continue
         if strict_topic and not _matches_current_anime(p, RAW_CLIPS_DIR, match_tokens, min_token_match):
             skipped_raw_videos.append(str(p.relative_to(RAW_CLIPS_DIR)))
-            logger.info("Skipping unrelated raw clip (strict topic mode): %s", p.relative_to(RAW_CLIPS_DIR))
             continue
         matched_raw_videos.append(p)
-        logger.info("Matched topic-specific raw clip: %s", p.relative_to(RAW_CLIPS_DIR))
 
     clip_counter = 0
     rng = random.Random(42)
-
     for rv in matched_raw_videos[:4]:
         dur = get_media_duration(rv)
         if dur < cut_min + 0.3:
             continue
-        # Sample up to 3 short non-overlapping 2-4s cuts per trailer
         max_cuts = 3 if dur >= 15 else 1
         step = max(cut_max + 1.0, dur / (max_cuts + 1))
         for c_idx in range(max_cuts):
@@ -442,7 +573,7 @@ def fetch_and_prepare_media(
             out_mp4 = PREPARED_MEDIA_DIR / f"clip_cut_{clip_counter:02d}.mp4"
             try:
                 _transform_video_snippet(
-                    rv, out_mp4, start, cut_len, width, height, fps, accent_hex, credit_text
+                    rv, out_mp4, start, cut_len, width, height, fps, accent_hex, credit_trailer, blur_sigma, bg_darken
                 )
                 prepared_clips.append(
                     {
@@ -450,30 +581,23 @@ def fetch_and_prepare_media(
                         "kind": "CLIP_CUT",
                         "source_file": str(rv.relative_to(RAW_CLIPS_DIR)),
                         "duration_sec": cut_len,
-                        "credit": credit_text,
+                        "credit": credit_trailer,
                     }
                 )
                 clip_counter += 1
-                logger.info("Prepared muted copyright-safe cut: %s (%.2fs)", out_mp4.name, cut_len)
             except Exception as exc:
                 logger.warning("Failed transforming video snippet %s: %s", rv.name, exc)
 
-    # 5. Transform promo stills into Ken Burns 2.5-4s motion clips
     prepared_stills: list[dict[str, Any]] = []
-    for idx, img_path in enumerate(raw_images[:6]):
-        still_len = round(rng.uniform(max(2.6, cut_min), min(4.0, cut_max + 0.2)), 2)
+    for idx, img_path in enumerate(raw_images[:8]):
+        is_backdrop = img_path.name.startswith("backdrop_still_")
+        still_len = round(rng.uniform(max(2.6, cut_min), min(4.2, cut_max)), 2)
         out_mp4 = PREPARED_MEDIA_DIR / f"still_zoom_{idx:02d}.mp4"
+        label = credit_orig if is_backdrop else credit_img
         try:
             _transform_image_to_clip(
-                img_path,
-                out_mp4,
-                width,
-                height,
-                fps,
-                still_len,
-                accent_hex,
-                credit_text if not img_path.name.startswith("backdrop_still_") else "AutoAnimeStudio Original",
-                direction_idx=idx,
+                img_path, out_mp4, width, height, fps, still_len, accent_hex, label,
+                direction_idx=idx, blur_sigma=blur_sigma, bg_darken=bg_darken,
             )
             prepared_stills.append(
                 {
@@ -481,14 +605,12 @@ def fetch_and_prepare_media(
                     "image_path": str(img_path),
                     "kind": "STILL_ZOOM",
                     "duration_sec": still_len,
-                    "credit": credit_text,
+                    "credit": label,
                 }
             )
-            logger.info("Prepared Ken Burns still clip: %s (%.2fs)", out_mp4.name, still_len)
         except Exception as exc:
             logger.warning("Failed transforming still %s: %s", img_path.name, exc)
 
-    # 6. Dedicated base documentary canvas still (used behind feedback cards)
     base_bg = PREPARED_MEDIA_DIR / "documentary_base_bg.jpg"
     create_documentary_backdrop(base_bg, width, height, style=style, seed=777, title_hint="")
 
@@ -497,6 +619,7 @@ def fetch_and_prepare_media(
         "width": width,
         "height": height,
         "fps": fps,
+        "layout_engine": "two_layer_fit_contain",
         "strict_topic_media_only": strict_topic,
         "anime_name": title_hint,
         "anime_match_tokens": match_tokens,
@@ -507,123 +630,128 @@ def fetch_and_prepare_media(
         "raw_images": [str(p) for p in raw_images],
         "clip_cuts": prepared_clips,
         "still_zooms": prepared_stills,
+        "scene_media_map": {},
     }
     save_json(output_manifest, manifest)
     logger.info(
-        "Media manifest ready: %d clip cuts, %d Ken Burns stills.",
+        "Media manifest ready (two-layer fit/contain): %d clip cuts, %d stills.",
         len(prepared_clips),
         len(prepared_stills),
     )
     return manifest
 
 
-
-
-def _jikan_fetch_character_or_anime_image(query: str, jikan_base: str, timeout: int = 10) -> Optional[str]:
-    """Fetch matching character or anime official image URL from Jikan/MyAnimeList."""
-    q = (query or "").strip()
-    if not q:
-        return None
-    for endpoint in ("characters", "anime"):
-        try:
-            resp = requests.get(
-                f"{jikan_base}/{endpoint}",
-                params={"q": q, "limit": 1},
-                headers={"User-Agent": USER_AGENT},
-                timeout=timeout,
-            )
-            if resp.status_code == 200:
-                rows = resp.json().get("data") or []
-                if rows:
-                    imgs = rows[0].get("images") or {}
-                    jpg = imgs.get("jpg") or {}
-                    url = jpg.get("large_image_url") or jpg.get("image_url")
-                    if url:
-                        return str(url)
-        except Exception as exc:
-            logger.debug("Jikan %s lookup skipped for '%s': %s", endpoint, q, exc)
-    return None
-
-
-def fetch_scene_character_media(
-    plan_path: Optional[Path] = None,
+def fetch_scene_media_map(
+    plan_path: Path = CURRENT_PLAN_PATH,
     manifest_path: Path = MEDIA_MANIFEST_PATH,
-) -> dict[str, str]:
-    """After script + audio exist, fetch matching character/anime photo per scene and render Ken Burns clip."""
-    import time as _time
-    from utils import CURRENT_PLAN_PATH as _PLAN_PATH
-
+) -> dict[str, dict[str, str]]:
+    """Map EVERY scene uniquely to its matching official video clip (yt-dlp, 2-5s muted) or image."""
     ensure_workspace()
-    config = load_config()
-    p_path = plan_path or _PLAN_PATH
-    if not p_path.exists() or not manifest_path.exists():
+    if not plan_path.exists() or not manifest_path.exists():
         return {}
-    plan = load_json(p_path, default={})
+    config = load_config()
+    plan = load_json(plan_path, default={})
     manifest = load_json(manifest_path, default={})
-    scenes = plan.get("scenes") or []
+    vid_cfg = config.get("video", {})
+    media_cfg = config.get("media", {})
+    ch_cfg = config.get("channel", {})
+
     width = int(manifest.get("width", 1080))
     height = int(manifest.get("height", 1920))
     fps = int(manifest.get("fps", 30))
-    jikan_base = config.get("news", {}).get("jikan_api_base", "https://api.jikan.moe/v4").rstrip("/")
+    blur_sigma = int(vid_cfg.get("bg_blur_sigma", 28))
+    bg_darken = float(vid_cfg.get("bg_darken", -0.22))
+    clip_min = float(media_cfg.get("web_clip_duration_min_sec", 2.0))
+    clip_max = float(media_cfg.get("web_clip_duration_max_sec", 5.0))
+    max_web_clips = int(media_cfg.get("max_web_clips_per_video", 6))
+    allow_web_clips = bool(media_cfg.get("fetch_web_clips_ytdlp", True))
+    credit_img = str(ch_cfg.get("source_credit_image", "Source: Official Illustration"))
+    jikan_base = str(config.get("news", {}).get("jikan_api_base", "https://api.jikan.moe/v4")).rstrip("/")
+
     style = load_json(STYLE_CONFIG_PATH, default={})
     accent_hex = (
         style.get("color_palette", {}).get("accent_primary")
         or config.get("aesthetic", {}).get("accent_primary", "#FF2E54")
     )
-    credit_text = config.get("channel", {}).get("source_credit_text", "Source: Official Media")
 
-    dl_dir = PREPARED_MEDIA_DIR / "_scene_chars"
+    dl_dir = PREPARED_MEDIA_DIR / "_scene_assets"
     dl_dir.mkdir(parents=True, exist_ok=True)
 
-    url_cache: dict[str, Optional[str]] = {}
-    clip_cache: dict[str, str] = {}
-    scene_media_map: dict[str, str] = {}
+    used_urls: set[str] = set()
+    used_queries: set[str] = set()
+    scene_media_map: dict[str, dict[str, str]] = {}
+    web_clips_used = 0
 
-    for idx, sc in enumerate(scenes, start=1):
+    for idx, sc in enumerate(plan.get("scenes") or [], start=1):
         sid = str(int(sc.get("scene_id", idx)))
-        query = str(sc.get("visual_search_query", "")).strip()
-        if not query:
+        raw_q = str(sc.get("visual_search_query") or sc.get("topic_label") or "").strip()
+        if not raw_q:
             continue
-        q_key = query.lower()
-        if q_key in clip_cache:
-            scene_media_map[sid] = clip_cache[q_key]
-            continue
+        query = _resolve_special_query(raw_q, config)
+        q_norm = query.lower()
 
-        if q_key not in url_cache:
-            url_cache[q_key] = _jikan_fetch_character_or_anime_image(query, jikan_base)
-            _time.sleep(0.35)  # Gentle Jikan rate-limit spacing
-        img_url = url_cache[q_key]
+        # Prevent repeating the exact same visual across unrelated segments
+        if q_norm in used_queries and len(used_queries) > 0:
+            raw_q_alt = f"{raw_q} key visual"
+            query = raw_q_alt
+        used_queries.add(q_norm)
+
+        # 1. Try short fair-use muted video clip via yt-dlp (if enabled & quota left)
+        if allow_web_clips and web_clips_used < max_web_clips and str(sc.get("visual_cue", "")).upper() != "FEEDBACK_CARD":
+            h_q = hashlib.md5(query.encode("utf-8")).hexdigest()[:8]
+            raw_vid = dl_dir / f"web_raw_{sid}_{h_q}.mp4"
+            found = fetch_web_promo_clip_ytdlp(query, raw_vid, timeout_sec=35)
+            if found:
+                src_p, src_label = found
+                dur = get_media_duration(src_p)
+                if dur >= clip_min:
+                    cut_len = round(min(clip_max, max(clip_min, float(sc.get("duration_hint", 3.5)))), 2)
+                    start_t = min(max(1.0, dur * 0.2), max(0.0, dur - cut_len - 0.1))
+                    out_clip = PREPARED_MEDIA_DIR / f"scene_clip_{sid}_{h_q}.mp4"
+                    try:
+                        _transform_video_snippet(
+                            src_p, out_clip, start_t, cut_len, width, height, fps,
+                            accent_hex, src_label, blur_sigma, bg_darken,
+                        )
+                        scene_media_map[sid] = {"path": str(out_clip), "kind": "VIDEO_CLIP", "credit": src_label, "query": query}
+                        web_clips_used += 1
+                        logger.info("Scene %s mapped to web clip (%s): %s", sid, src_label, query)
+                        continue
+                    except Exception as exc:
+                        logger.debug("Scene %s web clip transform failed: %s", sid, exc)
+
+        # 2. Fallback cleanly to matching official high-res image (Jikan/MAL -> Wikimedia)
+        img_url = _jikan_fetch_image(query, jikan_base, used_urls)
+        time.sleep(0.3)
+        if not img_url:
+            img_url = _wikimedia_fetch_image(query, used_urls)
         if not img_url:
             continue
 
-        h = hashlib.md5(img_url.encode("utf-8")).hexdigest()[:8]
-        img_path = dl_dir / f"char_{sid}_{h}.jpg"
-        clip_path = PREPARED_MEDIA_DIR / f"scene_char_{sid}_{h}.mp4"
-        if not clip_path.exists():
-            if not _download_image(img_url, img_path, timeout=12):
-                continue
-            try:
-                _transform_image_to_clip(
-                    img_path,
-                    clip_path,
-                    width,
-                    height,
-                    fps,
-                    duration_sec=4.0,
-                    accent_hex=accent_hex,
-                    credit_text=f"{query[:24]} | {credit_text}",
-                    direction_idx=idx,
-                )
-            except Exception as exc:
-                logger.warning("Failed transforming scene %s char clip (%s): %s", sid, query, exc)
-                continue
-        clip_cache[q_key] = str(clip_path)
-        scene_media_map[sid] = str(clip_path)
-        logger.info("Matched scene %s background to '%s' -> %s", sid, query, clip_path.name)
+        used_urls.add(img_url)
+        h_u = hashlib.md5(img_url.encode("utf-8")).hexdigest()[:8]
+        img_p = dl_dir / f"img_{sid}_{h_u}.jpg"
+        if not _download_image(img_url, img_p, timeout=12):
+            continue
+        out_still = PREPARED_MEDIA_DIR / f"scene_img_{sid}_{h_u}.mp4"
+        try:
+            _transform_image_to_clip(
+                img_p, out_still, width, height, fps, duration_sec=max(4.0, float(sc.get("duration_hint", 4.0))),
+                accent_hex=accent_hex, credit_text=credit_img, direction_idx=idx,
+                blur_sigma=blur_sigma, bg_darken=bg_darken,
+            )
+            scene_media_map[sid] = {"path": str(out_still), "kind": "IMAGE", "credit": credit_img, "query": query}
+            logger.info("Scene %s mapped to official illustration: %s", sid, query)
+        except Exception as exc:
+            logger.debug("Scene %s image clip transform failed: %s", sid, exc)
 
     manifest["scene_media_map"] = scene_media_map
     save_json(manifest_path, manifest)
-    logger.info("Per-scene character media ready: %d/%d scenes matched.", len(scene_media_map), len(scenes))
+    logger.info(
+        "Segment-to-visual mapping ready: %d scenes mapped (%d web video clips).",
+        len(scene_media_map),
+        web_clips_used,
+    )
     return scene_media_map
 
 
