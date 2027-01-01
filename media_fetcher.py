@@ -204,18 +204,19 @@ def create_documentary_backdrop(
     return out_path
 
 
-def _credit_drawtext_filter(width: int, credit_text: str) -> str:
+def _credit_drawtext_filter(width: int, height: int, credit_text: str) -> str:
     font_path = find_display_font()
     if not (font_path and credit_text):
         return ""
     esc_font = _escape_fontfile(str(font_path))
     esc_txt = _escape_drawtext(credit_text)
-    fsize = max(18, width // 54)
+    fsize = max(18, width // 52)
+    y_pos = 212 if height > width else 34
     return (
         f",drawtext=fontfile='{esc_font}':text='{esc_txt}':"
-        f"fontsize={fsize}:fontcolor=white@0.88:"
-        f"box=1:boxcolor=black@0.58:boxborderw=8:"
-        f"x=w-tw-28:y=28"
+        f"fontsize={fsize}:fontcolor=white@0.90:"
+        f"box=1:boxcolor=black@0.62:boxborderw=8:"
+        f"x=w-tw-34:y={y_pos}"
     )
 
 
@@ -231,19 +232,37 @@ def _transform_image_to_clip(
     direction_idx: int = 0,
     blur_sigma: int = 28,
     bg_darken: float = -0.22,
+    is_backdrop: bool = False,
 ) -> Path:
-    """Two-layer fit/contain layout: blurred scaled background + full uncropped foreground."""
+    """Two-layer fit/contain layout for real artwork; full-bleed (NO double box) for backdrops."""
     border_col = hex_to_ffmpeg_color(accent_hex, 0.72)
-    credit_filter = _credit_drawtext_filter(width, credit_text)
+    credit_filter = _credit_drawtext_filter(width, height, credit_text)
 
-    # Subtle gentle foreground drift/zoom WITHOUT cropping edges or text
-    fg_w = int(width * 0.94)
-    fg_h = int(height * (0.68 if height > width else 0.84))
+    if is_backdrop:
+        vf = (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},eq=brightness=-0.08:saturation=1.05"
+            f"{credit_filter},fps={fps},format=yuv420p"
+        )
+        run_ffmpeg(
+            [
+                "-loop", "1", "-i", str(image_path),
+                "-vf", vf, "-t", f"{duration_sec:.3f}", "-an",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                "-pix_fmt", "yuv420p", str(out_mp4),
+            ],
+            logger=logger,
+        )
+        return out_mp4
+
+    # Real artwork: blurred bg + full uncropped fit/contain foreground placed cleanly inside Shorts safe zone
+    is_vert = height > width
+    fg_w = int(width * (0.90 if is_vert else 0.94))
+    fg_h = int(height * (0.48 if is_vert else 0.80))
     fg_w -= fg_w % 2
     fg_h -= fg_h % 2
-
-    # Position foreground cleanly inside safe area (above subtitles in 9:16)
-    fg_y_expr = "(H-h)/2-H*0.04" if height > width else "(H-h)/2-H*0.03"
+    # On Shorts, keep foreground between y=15% and y=63% so top UI, avatar, subtitles & bottom UI never collide
+    fg_y_expr = "H*0.15+(H*0.48-h)/2" if is_vert else "(H-h)/2-H*0.04"
 
     fc = (
         f"[0:v]split=2[bg_in][fg_in];"
@@ -252,8 +271,7 @@ def _transform_image_to_clip(
         f"[fg_in]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease,"
         f"pad=iw+8:ih+8:4:4:color={border_col}[fg];"
         f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr},"
-        f"eq=contrast=1.04:saturation=1.06,"
-        f"drawbox=x=12:y=12:w=iw-24:h=ih-24:color={border_col}:t=3"
+        f"eq=contrast=1.04:saturation=1.06"
         f"{credit_filter},"
         f"fps={fps},format=yuv420p[vout]"
     )
@@ -292,13 +310,14 @@ def _transform_video_snippet(
 ) -> Path:
     """Extract a muted 2-5s clip using TWO-LAYER fit/contain (blurred bg + full uncropped video)."""
     border_col = hex_to_ffmpeg_color(accent_hex, 0.78)
-    credit_filter = _credit_drawtext_filter(width, credit_text)
+    credit_filter = _credit_drawtext_filter(width, height, credit_text)
 
-    fg_w = int(width * 0.96)
-    fg_h = int(height * (0.68 if height > width else 0.84))
+    is_vert = height > width
+    fg_w = int(width * (0.94 if is_vert else 0.96))
+    fg_h = int(height * (0.48 if is_vert else 0.80))
     fg_w -= fg_w % 2
     fg_h -= fg_h % 2
-    fg_y_expr = "(H-h)/2-H*0.04" if height > width else "(H-h)/2-H*0.03"
+    fg_y_expr = "H*0.15+(H*0.48-h)/2" if is_vert else "(H-h)/2-H*0.04"
 
     fc = (
         f"[0:v]split=2[bg_in][fg_in];"
@@ -307,8 +326,7 @@ def _transform_video_snippet(
         f"[fg_in]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease,"
         f"pad=iw+8:ih+8:4:4:color={border_col}[fg];"
         f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr},"
-        f"eq=contrast=1.06:saturation=1.08,"
-        f"drawbox=x=12:y=12:w=iw-24:h=ih-24:color={border_col}:t=3"
+        f"eq=contrast=1.06:saturation=1.08"
         f"{credit_filter},"
         f"fps={fps},format=yuv420p[vout]"
     )
@@ -529,20 +547,19 @@ def fetch_and_prepare_media(
             raw_images.append(dest)
             logger.info("Downloaded promo still for '%s': %s", title_hint[:40], dest.name)
 
-    if len(raw_images) < 3:
-        needed = 3 - len(raw_images)
-        for i in range(needed):
-            bg_path = PREPARED_MEDIA_DIR / f"backdrop_still_{i:02d}.jpg"
-            create_documentary_backdrop(
-                bg_path,
-                width=width,
-                height=height,
-                style=style,
-                seed=100 + i,
-                title_hint=title_hint if show_dup_headline else "",
-                max_width_ratio=max_headline_w_ratio,
-            )
-            raw_images.append(bg_path)
+    # Only create empty documentary backdrop if ZERO real images exist (avoid ugly blank filler scenes!)
+    if not raw_images:
+        bg_path = PREPARED_MEDIA_DIR / "backdrop_still_00.jpg"
+        create_documentary_backdrop(
+            bg_path,
+            width=width,
+            height=height,
+            style=style,
+            seed=100,
+            title_hint=title_hint if show_dup_headline else "",
+            max_width_ratio=max_headline_w_ratio,
+        )
+        raw_images.append(bg_path)
 
     hero_still = PREPARED_MEDIA_DIR / "hero_still.jpg"
     with Image.open(raw_images[0]) as im:
@@ -598,6 +615,7 @@ def fetch_and_prepare_media(
             _transform_image_to_clip(
                 img_path, out_mp4, width, height, fps, still_len, accent_hex, label,
                 direction_idx=idx, blur_sigma=blur_sigma, bg_darken=bg_darken,
+                is_backdrop=is_backdrop,
             )
             prepared_stills.append(
                 {
@@ -612,7 +630,19 @@ def fetch_and_prepare_media(
             logger.warning("Failed transforming still %s: %s", img_path.name, exc)
 
     base_bg = PREPARED_MEDIA_DIR / "documentary_base_bg.jpg"
-    create_documentary_backdrop(base_bg, width, height, style=style, seed=777, title_hint="")
+    if hero_still.exists() and not raw_images[0].name.startswith("backdrop_still_"):
+        # Use blurred, darkened hero anime poster as rich background (NO empty striped box!)
+        run_ffmpeg(
+            [
+                "-i", str(hero_still),
+                "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},gblur=sigma=32,eq=brightness=-0.30:saturation=0.82",
+                "-frames:v", "1",
+                str(base_bg),
+            ],
+            logger=logger,
+        )
+    else:
+        create_documentary_backdrop(base_bg, width, height, style=style, seed=777, title_hint="")
 
     manifest = {
         "format": fmt_name,
