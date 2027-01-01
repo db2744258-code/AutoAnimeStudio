@@ -17,6 +17,12 @@
       "url": "https://myanimelist.net/news/75116406?_location=rss",
       "covered_at": "2026-12-31T19:20:28.017119+00:00",
       "video_id": "Y4OosEUD_XA"
+    },
+    {
+      "title": "Happy New Year From Around the Anime World: Counting Sheep Part II",
+      "url": "https://www.animenewsnetwork.com/interest/2027-01-01/happy-new-year-from-around-the-anime-world-counting-sheep-part-ii/.245372",
+      "covered_at": "2027-01-01T10:35:09.917108+00:00",
+      "video_id": "jc3JjVvWX90"
     }
   ],
   "uploads": [
@@ -49,6 +55,16 @@
       "uploaded_at": "2026-12-31T19:20:28.017119+00:00",
       "local_date": "2027-01-01",
       "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20270101_005028_monogatari_series_new_episode_yoimonogatari_anno"
+    },
+    {
+      "video_id": "jc3JjVvWX90",
+      "youtube_url": "https://youtu.be/jc3JjVvWX90",
+      "title": "Anime New Year 2027 Special & Lucky Star 20th Anniversary! #Shorts",
+      "format": "shorts",
+      "privacy_status": "public",
+      "uploaded_at": "2027-01-01T10:35:09.917108+00:00",
+      "local_date": "2027-01-01",
+      "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20270101_160509_anime_new_year_2027_special_lucky_star_20th_anni"
     }
   ]
 }
