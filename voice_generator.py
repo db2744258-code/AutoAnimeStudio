@@ -13,8 +13,8 @@ and timed frame-accurately in `temp_assets/scene_timings.json`.
 from __future__ import annotations
 
 import base64
-import concurrent.futures
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -104,15 +104,23 @@ def _synthesize_scene_wav(
                 },
             )
 
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        fut = ex.submit(_invoke)
-        try:
-            interaction = fut.result(timeout=max(15, hard_timeout_sec))
-        except concurrent.futures.TimeoutError as exc:
-            ex.shutdown(wait=False, cancel_futures=True)
-            raise TimeoutError(f"Hard {hard_timeout_sec}s timeout on TTS model {chosen_model}") from exc
-        else:
-            ex.shutdown(wait=False)
+        res_box: list[Any] = [None]
+        err_box: list[Optional[BaseException]] = [None]
+
+        def _runner() -> None:
+            try:
+                res_box[0] = _invoke()
+            except Exception as exc:
+                err_box[0] = exc
+
+        th = threading.Thread(target=_runner, daemon=True)
+        th.start()
+        th.join(timeout=max(15, hard_timeout_sec))
+        if th.is_alive():
+            raise TimeoutError(f"Hard {hard_timeout_sec}s timeout on TTS model {chosen_model}")
+        if err_box[0] is not None:
+            raise err_box[0]
+        interaction = res_box[0]
 
         audio_out = getattr(interaction, "output_audio", None)
         if not audio_out or not getattr(audio_out, "data", None):
