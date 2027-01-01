@@ -231,15 +231,20 @@ def _normalize_plan(
             }
         )
 
-    # Optional link to matching full-length documentary video (for Shorts CTA & description)
+    # Optional link to matching full-length documentary video goes in description only (keep voiceover clean & professional)
     related_long_url = str(news.get("related_long_url") or plan.get("related_long_url") or "").strip()
-    if related_long_url and fmt_name == "shorts" and cleaned_scenes:
-        cta_line = "पूरी video देखने के लिए नीचे दिए गए link पर click करो, नहीं तो channel पर जाकर full video देख लो!"
-        cta_sub = "Full video: neeche link click karo ya channel dekho!"
+    if fmt_name == "shorts" and cleaned_scenes:
         last = cleaned_scenes[-1]
-        if "link" not in last["narration_hindi"].lower() and "full video" not in last["subtitle_text"].lower():
-            last["narration_hindi"] = f"{last['narration_hindi'].rstrip('.! ')}! {cta_line}"
-            last["subtitle_text"] = cta_sub
+        for bad_phrase in (
+            "नीचे दिए गए link पर click करो",
+            "neeche diye gaye link par click karo",
+            "neeche link click karo",
+            "link click karo",
+        ):
+            if bad_phrase.lower() in last["narration_hindi"].lower() or bad_phrase.lower() in last["subtitle_text"].lower():
+                last["narration_hindi"] = "ऐसे ही सटीक एनीमे न्यूज़ और डिटेल्ड वीडियोज़ के लिए सुगोइवॉक्स हिंदी को सब्सक्राइब करें।"
+                last["subtitle_text"] = "Subscribe Sugoivox Hindi for daily anime news!"
+                break
 
     # Always keep thumbnail concept punchy (2-4 words)
     thumb_words = str(plan.get("thumbnail_concept", "BIG ANIME NEWS")).strip().split()
@@ -356,7 +361,7 @@ Badges: {style.get("typography", {}).get("badge_labels", ["BREAKING UPDATE", "FA
      - HOOK (0-4s): explosive newsroom curiosity question or shocking official reveal!
      - BREAKDOWN: verified facts (what officially happened, studio/director/dates, what's confirmed vs rumor, and what comes next).
      - FAN REACTION: include at least 1-2 scenes with `visual_cue="FEEDBACK_CARD"` highlighting real fan hype/ratings/theories — and if Recent Viewer Comments exist, directly mention a viewer's comment/topic using `feedback_card_headline` and `feedback_card_body`.
-     - OUTRO / CTA: {"sharp ending telling viewers: 'Puri video dekhne ke liye neeche diye gaye link par click karo, nahi to channel par jaakar full video dekh lo!'" if fmt_name == "shorts" else "sharp question for comments + mention that viewer-requested anime topics will be covered next + subscribe callout."}
+     - OUTRO / CTA: {"clean, professional closing inviting viewers to subscribe to Sugoivox Hindi for daily authentic anime updates and full-length videos (NEVER say 'neeche link par click karo' or pushy clickbait)." if fmt_name == "shorts" else "clean, professional closing with a thoughtful question for comments + inviting viewers to subscribe to Sugoivox Hindi for in-depth anime updates and breakdowns (NEVER say 'neeche link par click karo')."}
 2. `narration_hindi`: Natural spoken Hindi in Devanagari mixed with crisp English anime names/terms (e.g., "Season 3", "Trailer", "Release Date", "Studio MAPPA") optimized for Google AI Studio (Gemini 3.8 TTS) expressive narration!
 3. `subtitle_text`: Punchy short Hinglish (Roman script, easy to read cleanly across ALL fonts without missing Devanagari glyphs, max 50-65 chars per scene for Shorts).
 4. SINGLE CONSISTENT HOST AVATAR: Keep the exact same channel host avatar throughout. Vary `avatar_position` naturally across scenes (`center`, `bottom_left`, `bottom_right`, `left_half`, `right_half`, and use `hidden` on intense `CLIP_CUT` scenes so that anime's official visual shines!).
