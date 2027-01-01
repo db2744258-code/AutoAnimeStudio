@@ -18,11 +18,11 @@ Voice-synced talking-avatar engine with free AI cloud support + reliable AMD/CPU
 
 from __future__ import annotations
 
-import concurrent.futures
 import math
 import random
 import shutil
 import subprocess
+import threading
 import wave
 from pathlib import Path
 from typing import Any, Optional
@@ -164,16 +164,25 @@ def try_generate_free_ai_talking_video(
                 return res
             return None
 
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        fut = ex.submit(_call_space)
-        try:
-            result_path_str = fut.result(timeout=timeout_sec)
-        except Exception as exc:
-            ex.shutdown(wait=False, cancel_futures=True)
-            logger.warning("Free Space %s unavailable/queued (%s) — trying next option.", space_id, exc)
+        result_holder: list[Optional[str]] = [None]
+        err_holder: list[Optional[BaseException]] = [None]
+
+        def _runner() -> None:
+            try:
+                result_holder[0] = _call_space()
+            except Exception as exc:
+                err_holder[0] = exc
+
+        th = threading.Thread(target=_runner, daemon=True)
+        th.start()
+        th.join(timeout=timeout_sec)
+        if th.is_alive():
+            logger.warning("Free Space %s timed out after %ds — trying next option.", space_id, timeout_sec)
             continue
-        else:
-            ex.shutdown(wait=False)
+        if err_holder[0] is not None:
+            logger.warning("Free Space %s unavailable/queued (%s) — trying next option.", space_id, err_holder[0])
+            continue
+        result_path_str = result_holder[0]
 
         if result_path_str and Path(result_path_str).exists():
             out_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -231,60 +240,40 @@ def _target_geometry(
     canvas_h: int,
     fmt_cfg: dict[str, Any],
 ) -> tuple[int, int, int]:
-    """Return consistent (center_x, bottom_y, target_height_px) with NO horizontal flipping or abrupt jumps."""
+    """Return consistent (center_x, bottom_y, target_height_px) inside YouTube safe zones."""
     is_vertical = canvas_h > canvas_w
-    scale_ratio = float(fmt_cfg.get("avatar_scale_ratio", 0.24 if is_vertical else 0.36))
+    scale_ratio = float(fmt_cfg.get("avatar_scale_ratio", 0.22 if is_vertical else 0.36))
     seg_u = (segment or "").upper()
 
     if is_vertical:
-        # Clean bottom-right corner framed bubble above subtitles, never covering main anime artwork
-        target_h = int(canvas_h * min(0.24, max(0.18, scale_ratio)))
-        cx = int(canvas_w * 0.78)
-        by = int(canvas_h * 0.78)
+        # Clean bottom-LEFT position well clear of YouTube Shorts right-side Like/Comment/Share buttons!
+        target_h = int(canvas_h * min(0.22, max(0.16, scale_ratio)))
+        cx = int(canvas_w * 0.25)
+        by = int(canvas_h * 0.655)
         return (cx, by, target_h)
 
-    # Horizontal 16:9 Long-Form: clean right-side PiP (larger split-screen feel on intro/outro)
+    # Horizontal 16:9 Long-Form: clean right-side transparent cutout host
     if fmt_cfg.get("intro_outro_split_screen", True) and seg_u in ("HOOK", "INTRO", "OUTRO", "CTA", "SUBSCRIBE"):
         target_h = int(canvas_h * 0.56)
         cx = int(canvas_w * 0.80)
-        by = int(canvas_h * 0.86)
+        by = int(canvas_h * 0.88)
     else:
-        target_h = int(canvas_h * min(0.40, max(0.28, scale_ratio)))
-        cx = int(canvas_w * 0.84)
-        by = int(canvas_h * 0.83)
+        target_h = int(canvas_h * min(0.42, max(0.30, scale_ratio)))
+        cx = int(canvas_w * 0.83)
+        by = int(canvas_h * 0.86)
     return (cx, by, target_h)
 
 
 def _make_framed_bubble(sprite: Image.Image, target_h: int, accent_rgb: tuple[int, int, int], is_vertical: bool) -> Image.Image:
-    """Place avatar cutout inside a sleek, consistent rounded dark-studio badge/bubble (never flips)."""
-    th = max(120, (target_h // 4) * 4)
+    """Return crisp borderless transparent cutout sprite (no dark boxy gray background, never flips!)."""
+    th = max(140, (target_h // 4) * 4)
     ratio = th / float(max(1, sprite.height))
     tw = max(120, int(round(sprite.width * ratio)))
-    # Clamp width cleanly so bubble stays compact in Shorts
-    max_w = int(th * (1.28 if is_vertical else 1.38))
+    max_w = int(th * 1.48)
     if tw > max_w:
         tw = max_w
         th = max(100, int(round(sprite.height * (tw / float(max(1, sprite.width))))))
-
-    resized = sprite.resize((tw, th), Image.Resampling.LANCZOS)
-    pad = 10
-    bw, bh = tw + pad * 2, th + pad * 2
-    radius = 28
-
-    card = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    cd = ImageDraw.Draw(card)
-    cd.rounded_rectangle([0, 0, bw - 1, bh - 1], radius=radius, fill=(10, 12, 24, 218), outline=(*accent_rgb, 240), width=5)
-
-    mask = Image.new("L", (bw, bh), 0)
-    md = ImageDraw.Draw(mask)
-    md.rounded_rectangle([4, 4, bw - 5, bh - 5], radius=radius - 3, fill=255)
-
-    inner = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    inner.alpha_composite(resized, dest=(pad, pad))
-    masked = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    masked.paste(inner, (0, 0), mask)
-    card.alpha_composite(masked, (0, 0))
-    return card
+    return sprite.resize((tw, th), Image.Resampling.LANCZOS)
 
 
 def _wrap_ai_video_as_overlay(
