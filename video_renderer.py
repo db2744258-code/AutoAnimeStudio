@@ -31,6 +31,7 @@ from typing import Any, Optional
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from seo_generator import generate_seo_metadata
 from utils import (
     AVATAR_OVERLAY_PATH,
     BASE_DIR,
@@ -118,12 +119,12 @@ def _build_base_visual_track(
     max_static_sec: float,
     out_mp4: Path,
 ) -> Path:
-    """Assemble seamless background + 2-4s anime clip/still track matching voiceover timeline."""
+    """Assemble unique segment-mapped two-layer visuals matching voiceover timestamps."""
     clip_cuts = manifest.get("clip_cuts") or []
     still_zooms = manifest.get("still_zooms") or []
+    scene_media_map: dict[str, Any] = manifest.get("scene_media_map") or {}
     base_bg = Path(manifest.get("base_bg", ""))
     pool_all = clip_cuts + still_zooms
-    scene_media_map = manifest.get("scene_media_map") or {}
 
     seg_dir = TEMP_ASSETS_DIR / "_video_segs"
     seg_dir.mkdir(parents=True, exist_ok=True)
@@ -134,21 +135,30 @@ def _build_base_visual_track(
     cut_idx = 0
     still_idx = 0
     seg_counter = 0
+    last_used_path: Optional[str] = None
 
     def _next_media(cue: str) -> Optional[Path]:
-        nonlocal cut_idx, still_idx
+        nonlocal cut_idx, still_idx, last_used_path
+        candidates: list[dict[str, Any]] = []
         if cue == "CLIP_CUT" and clip_cuts:
-            p = Path(clip_cuts[cut_idx % len(clip_cuts)]["path"])
+            candidates = clip_cuts
+            start_i = cut_idx
             cut_idx += 1
-            return p if p.exists() else None
-        if cue == "STILL_ZOOM" and still_zooms:
-            p = Path(still_zooms[still_idx % len(still_zooms)]["path"])
+        elif cue == "STILL_ZOOM" and still_zooms:
+            candidates = still_zooms
+            start_i = still_idx
             still_idx += 1
-            return p if p.exists() else None
-        if pool_all:
-            p = Path(pool_all[(cut_idx + still_idx) % len(pool_all)]["path"])
+        else:
+            candidates = pool_all
+            start_i = cut_idx + still_idx
             still_idx += 1
-            return p if p.exists() else None
+
+        # Avoid repeating the exact same file back-to-back whenever alternatives exist
+        for offset in range(len(candidates)):
+            p = Path(candidates[(start_i + offset) % len(candidates)]["path"])
+            if p.exists() and (str(p) != last_used_path or len(candidates) == 1):
+                last_used_path = str(p)
+                return p
         return None
 
     for ts in timed_scenes:
@@ -174,12 +184,27 @@ def _build_base_visual_track(
             seg_counter += 1
             continue
 
+        mapped_entry = scene_media_map.get(str(sid))
+        mapped_path: Optional[Path] = None
+        if isinstance(mapped_entry, dict) and mapped_entry.get("path"):
+            cand = Path(mapped_entry["path"])
+            if cand.exists():
+                mapped_path = cand
+        elif isinstance(mapped_entry, str):
+            cand = Path(mapped_entry)
+            if cand.exists():
+                mapped_path = cand
+
         remaining = needed
-        # Enforce max static shot cap (never leave a single clip/still > max_static_sec)
+        first_slice = True
         while remaining > 0.04:
             slice_dur = min(remaining, max(2.2, max_static_sec - 0.3))
-            mapped = scene_media_map.get(str(sid))
-            src = Path(mapped) if (mapped and Path(mapped).exists()) else _next_media(cue)
+            if first_slice and mapped_path:
+                src = mapped_path
+                last_used_path = str(src)
+            else:
+                src = _next_media(cue)
+            first_slice = False
             seg_out = seg_dir / f"seg_{seg_counter:03d}.mp4"
             if src and src.exists():
                 src_dur = get_media_duration(src)
@@ -335,7 +360,7 @@ def _draw_ui_overlay_image(
 
         block_h = sum(line_heights) + max(0, len(wrapped) - 1) * 14
         block_w = max(line_widths) if line_widths else 100
-        y_center = int(height * (0.875 if is_vertical else 0.87))
+        y_center = int(height * (0.86 if is_vertical else 0.88))
         pad_x, pad_y = 30, 18
         box_x0 = (width - block_w) // 2 - pad_x
         box_x1 = (width + block_w) // 2 + pad_x
@@ -389,8 +414,21 @@ def _render_ui_subtitle_overlay_mov(
         sc = scene_lookup.get(sid, {})
         s_start = float(ts["start"])
         s_end = float(ts["end"])
-        badge = str(sc.get("chapter_badge", "BREAKING UPDATE")).upper()
+        badge_raw = str(sc.get("chapter_badge", "ANIME UPDATE")).upper()
+        seg_raw = str(sc.get("segment", "UPDATE")).upper()
         subtitle = str(sc.get("subtitle_text", sc.get("narration_hindi", ""))).strip()
+        narration = str(sc.get("narration_hindi", "")).strip()
+        is_last_sc = ts is timed_scenes[-1]
+        is_vert = height > width
+        low_txt = f"{narration} {subtitle}".lower()
+        if is_last_sc or seg_raw in ("OUTRO", "CTA", "SUBSCRIBE", "ENDING") or any(w in low_txt for w in ("subscribe", "bell icon")):
+            badge = "SUBSCRIBE" if ("subscribe" in low_txt or "सब्सक्राइब" in low_txt) else "OUTRO"
+        elif seg_raw == "HOOK":
+            badge = "BREAKING UPDATE"
+        elif badge_raw == "DEEP DIVE" and is_vert:
+            badge = "ANIME UPDATE"
+        else:
+            badge = badge_raw
         is_fb = str(sc.get("visual_cue", "")).upper() == "FEEDBACK_CARD"
         fb_h = str(sc.get("feedback_card_headline", "")).strip()
         fb_b = str(sc.get("feedback_card_body", "")).strip()
@@ -433,9 +471,7 @@ def _render_ui_subtitle_overlay_mov(
         "-pix_fmt", "argb",
         str(out_mov),
     ]
-    stderr_log = out_mov.with_suffix(".ffmpeg.log")
-    stderr_f = stderr_log.open("wb")
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=stderr_f)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdin is not None
     state_idx = 0
     try:
@@ -448,18 +484,12 @@ def _render_ui_subtitle_overlay_mov(
             else:
                 proc.stdin.write(blank)
         proc.stdin.close()
+        stderr = proc.stderr.read() if proc.stderr else b""
         rc = proc.wait(timeout=180)
-        stderr_f.close()
         if rc != 0:
-            err_txt = stderr_log.read_text(encoding="utf-8", errors="replace")[-600:] if stderr_log.exists() else ""
-            raise RuntimeError(f"UI overlay encode failed ({rc}): {err_txt}")
-        stderr_log.unlink(missing_ok=True)
+            raise RuntimeError(f"UI overlay encode failed ({rc}): {stderr.decode('utf-8', 'replace')[-600:]}")
     except Exception:
         proc.kill()
-        try:
-            stderr_f.close()
-        except Exception:
-            pass
         raise
     return out_mov
 
@@ -489,9 +519,6 @@ def render_final_video(
     video_bitrate = str(config.get("video", {}).get("video_bitrate", "6000k"))
     audio_bitrate = str(config.get("video", {}).get("audio_bitrate", "192k"))
     preset = str(config.get("video", {}).get("preset", "medium"))
-    import os
-    if os.getenv("GITHUB_ACTIONS", "").lower() == "true":
-        preset = "veryfast"
 
     aesthetic = config.get("aesthetic", {})
     palette = style.get("color_palette") or {
@@ -611,6 +638,14 @@ def render_final_video(
         timeout=600,
     )
 
+    # Refresh YouTube SEO metadata with REAL voiceover scene timings/chapters
+    news_doc = load_json(BASE_DIR / "current_news.json", default={})
+    seo = generate_seo_metadata(
+        plan=plan,
+        news=news_doc,
+        config=config,
+        timed_scenes=timed_scenes,
+    )
     metadata = {
         "rendered_at": utc_now_iso(),
         "video_path": str(out_mp4),
@@ -620,9 +655,11 @@ def render_final_video(
         "resolution": f"{width}x{height}",
         "fps": fps,
         "duration_sec": round(total_dur, 2),
-        "title": plan.get("title", ""),
-        "description": plan.get("description", ""),
-        "tags": plan.get("tags", []),
+        "title": seo["title"],
+        "description": seo["description"],
+        "tags": seo["tags"],
+        "hashtags": seo["hashtags"],
+        "chapters": seo["chapters"],
         "categoryId": plan.get("categoryId", "24"),
         "privacyStatus": plan.get("privacyStatus", config.get("youtube", {}).get("privacy_status", "private")),
         "publishAt": plan.get("publishAt") or None,
