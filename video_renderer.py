@@ -309,8 +309,8 @@ def _draw_ui_overlay_image(
         bb = d.textbbox((0, 0), badge_text, font=b_font)
         bw = bb[2] - bb[0] + 44
         bh = bb[3] - bb[1] + 22
-        bx = 42 if is_vertical else 48
-        by = 96 if is_vertical else 44
+        bx = 38 if is_vertical else 48
+        by = 206 if is_vertical else 44
         d.rounded_rectangle([bx + 4, by + 5, bx + bw + 4, by + bh + 5], radius=10, fill=(0, 0, 0, 140))
         d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=10, fill=(*c_acc1, 240), outline=(*c_acc2, 220), width=3)
         # Small live dot
@@ -358,38 +358,41 @@ def _draw_ui_overlay_image(
             line_widths.append(lb[2] - lb[0])
             line_heights.append(lb[3] - lb[1])
 
-        block_h = sum(line_heights) + max(0, len(wrapped) - 1) * 14
+        block_h = sum(line_heights) + max(0, len(wrapped) - 1) * 12
         block_w = max(line_widths) if line_widths else 100
-        y_center = int(height * (0.86 if is_vertical else 0.88))
-        pad_x, pad_y = 30, 18
-        box_x0 = (width - block_w) // 2 - pad_x
-        box_x1 = (width + block_w) // 2 + pad_x
+        # Keep Shorts subtitles strictly inside YouTube's safe zone (above bottom UI, left of right buttons)
+        sub_center_x = int(width * (0.45 if is_vertical else 0.50))
+        y_center = int(height * (0.715 if is_vertical else 0.875))
+        pad_x, pad_y = 26, 15
+        box_x0 = max(24, sub_center_x - block_w // 2 - pad_x)
+        box_x1 = min(width - (156 if is_vertical else 40), sub_center_x + block_w // 2 + pad_x)
         box_y0 = y_center - block_h // 2 - pad_y
         box_y1 = y_center + block_h // 2 + pad_y
 
         d.rounded_rectangle(
             [box_x0, box_y0, box_x1, box_y1],
             radius=16,
-            fill=(8, 10, 18, 200),
-            outline=(*c_acc1, 185),
+            fill=(8, 10, 18, 212),
+            outline=(*c_acc1, 195),
             width=3,
         )
 
         yy = box_y0 + pad_y
+        box_cx = (box_x0 + box_x1) // 2
         for idx, ln in enumerate(wrapped):
             lw = line_widths[idx]
             lh = line_heights[idx]
-            tx = (width - lw) // 2
+            tx = box_cx - lw // 2
             text_col = (255, 255, 255, 255) if idx == 0 else (*c_acc2, 255)
             d.text(
                 (tx, yy),
                 ln,
                 font=s_font,
                 fill=text_col,
-                stroke_width=5,
+                stroke_width=4,
                 stroke_fill=(0, 0, 0, 255),
             )
-            yy += lh + 14
+            yy += lh + 12
 
     return img
 
