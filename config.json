@@ -1,9 +1,13 @@
 {
   "channel": {
-    "name": "AutoAnimeStudio",
+    "name": "Sugoivox Hindi",
     "language": "hinglish",
     "target_audience": "Indian anime fans",
-    "source_credit_text": "Source: Official Trailer"
+    "source_credit_text": "Source: Official Illustration",
+    "source_credit_image": "Source: Official Illustration",
+    "source_credit_video_trailer": "Source: Official Trailer",
+    "source_credit_video_promo": "Source: Promotional Clip",
+    "source_credit_original": "Sugoivox Hindi Original"
   },
   "video": {
     "default_format": "shorts",
@@ -16,7 +20,14 @@
         "max_duration_sec": 58,
         "target_scenes": 9,
         "clip_duration_min_sec": 2.0,
-        "clip_duration_max_sec": 3.8
+        "clip_duration_max_sec": 4.5,
+        "layout_mode": "vertical_shorts",
+        "avatar_placement": "bottom_right_bubble",
+        "avatar_scale_ratio": 0.24,
+        "content_area_top_ratio": 0.11,
+        "content_area_bottom_ratio": 0.78,
+        "subtitle_y_ratio": 0.86,
+        "show_duplicate_backdrop_headline": false
       },
       "documentary": {
         "width": 1920,
@@ -26,7 +37,13 @@
         "max_duration_sec": 420,
         "target_scenes": 18,
         "clip_duration_min_sec": 2.5,
-        "clip_duration_max_sec": 4.0
+        "clip_duration_max_sec": 5.0,
+        "layout_mode": "horizontal_long",
+        "avatar_placement": "side_panel_right",
+        "avatar_scale_ratio": 0.36,
+        "intro_outro_split_screen": true,
+        "subtitle_y_ratio": 0.88,
+        "show_duplicate_backdrop_headline": false
       }
     },
     "max_static_visual_sec": 4.5,
@@ -34,27 +51,77 @@
     "video_bitrate": "6000k",
     "audio_codec": "aac",
     "audio_bitrate": "192k",
-    "preset": "medium"
+    "preset": "medium",
+    "two_layer_fit_contain": true,
+    "bg_blur_sigma": 28,
+    "bg_darken": -0.22,
+    "headline_max_width_ratio": 0.85,
+    "headline_remove_when_subtitled": true
   },
   "gemini": {
     "tts_provider": "google_ai_studio",
-    "text_model": "gemini-3.5-flash-lite",
-    "text_fallback_model": "gemini-helium",
+    "text_model": "gemini-helium",
     "tts_model": "gemini-3.8-flash-tts",
     "tts_fallback_model": "gemini-3.8-flash-lite-tts",
     "tts_voice": "Charon",
     "tts_sample_rate": 24000,
     "tts_style_default": "authoritative, gripping Hindi anime news documentary narrator (Google AI Studio style), clear articulation, dramatic newsroom pauses, natural Hinglish pronunciation",
-    "max_retries": 2,
-    "retry_base_delay_sec": 2.0,
-    "scene_audio_gap_sec": 0.18
+    "max_retries": 4,
+    "retry_base_delay_sec": 2.5,
+    "scene_audio_gap_sec": 0.18,
+    "tts_hard_timeout_sec": 45
+  },
+  "tts_pronunciation": {
+    "enabled": true,
+    "dictionary": {
+      "Blue Archive": "ब्लू आर्काइव",
+      "Blue Warchive": "ब्लू आर्काइव",
+      "Year of O": "ईयर ऑफ द शीप",
+      "Year of the Sheep": "ईयर ऑफ द शीप",
+      "Joya no Kane": "जोया नो काने",
+      "Hirayasumi": "हिरायासुमी",
+      "Gen Hoshino": "जेन होशिनो",
+      "Lucky Star": "लकी स्टार",
+      "DanMachi": "दानमाची",
+      "Ao no Hako": "आओ नो हाको",
+      "Blue Box": "ब्लू बॉक्स",
+      "Jujutsu Kaisen": "जुजुत्सु काइसेन",
+      "Ryomen Sukuna": "र्योमेन सुकुना",
+      "Yuta Okkotsu": "युता ओक्कोत्सु",
+      "Yuji Itadori": "युजी इतादोरी",
+      "Gojo Satoru": "गोजो सातोरु",
+      "MAPPA": "माप्पा",
+      "ufotable": "यूफोटेबल",
+      "Crunchyroll": "क्रंचीरोल",
+      "MyAnimeList": "माई एनीमे लिस्ट",
+      "PV": "प्रमोशनल वीडियो",
+      "OVA": "ओ वी ए",
+      "Anime": "एनीमे",
+      "Sugoivox Hindi": "सुगोइवॉक्स हिंदी"
+    }
   },
   "media": {
     "strict_topic_media_only": true,
     "min_token_match_for_raw_clips": 1,
     "fetch_mal_gallery_pictures": true,
-    "max_topic_images": 10,
-    "fallback_only_neutral_backdrop": true
+    "fetch_web_clips_ytdlp": true,
+    "max_topic_images": 12,
+    "max_web_clips_per_video": 6,
+    "web_clip_duration_min_sec": 2.0,
+    "web_clip_duration_max_sec": 5.0,
+    "web_clip_mute_audio": true,
+    "prevent_image_repeat": true,
+    "fallback_only_neutral_backdrop": true,
+    "special_segment_queries": {
+      "joya no kane": "Japan temple bell New Year Joya no Kane",
+      "new year temple": "Japan temple bell New Year Joya no Kane",
+      "blue archive": "Blue Archive official New Year PV anime",
+      "gen hoshino": "Hirayasumi Gen Hoshino anime visual",
+      "hirayasumi": "Hirayasumi anime poster official",
+      "lucky star": "Lucky Star 20th Anniversary official anime",
+      "danmachi": "DanMachi Is It Wrong to Try to Pick Up Girls in a Dungeon New Year",
+      "year of the sheep": "DanMachi New Year official anime illustration"
+    }
   },
   "news": {
     "rss_feeds": [
@@ -84,17 +151,94 @@
   "avatar": {
     "enabled": true,
     "single_host_locked": true,
+    "allow_horizontal_flip": false,
     "folder": "avatar",
+    "base_photo": "avatar/talking.png",
+    "enable_ai_talking_video": true,
+    "ai_talking_provider": "huggingface_gradio_free",
+    "hf_spaces": [
+      {
+        "name": "SadTalker",
+        "space": "vinthony/SadTalker",
+        "kind": "sadtalker"
+      },
+      {
+        "name": "LivePortrait",
+        "space": "KwaiVGI/LivePortrait",
+        "kind": "liveportrait"
+      },
+      {
+        "name": "MuseTalk",
+        "space": "TMElyralab/MuseTalk",
+        "kind": "musetalk"
+      }
+    ],
+    "ai_timeout_sec": 120,
+    "ai_max_audio_sec": 60,
+    "require_cuda": false,
+    "fallback_mode": "smooth_breathing_lipsync",
     "mouth_open_threshold": 0.045,
-    "mouth_smooth_frames": 3,
+    "mouth_smooth_frames": 4,
     "blink_interval_min_sec": 2.8,
     "blink_interval_max_sec": 4.8,
     "blink_duration_sec": 0.14,
-    "breath_speed_hz": 0.45,
-    "breath_amplitude_px": 6,
-    "talk_bounce_px": 10,
-    "transition_duration_sec": 0.42,
+    "breath_speed_hz": 0.38,
+    "breath_amplitude_px": 5,
+    "zoom_amplitude_ratio": 0.025,
+    "talk_bounce_px": 4,
+    "transition_duration_sec": 0.48,
+    "allowed_transitions": ["fade", "slide"],
     "auto_create_placeholders": true
+  },
+  "badges": {
+    "segment_map": {
+      "HOOK": "BREAKING UPDATE",
+      "INTRO": "ANIME NEWS",
+      "UPDATE": "ANIME UPDATE",
+      "NEWS": "ANIME UPDATE",
+      "BREAKDOWN": "ANIME UPDATE",
+      "ANALYSIS": "DEEP DIVE",
+      "DEEP_DIVE": "DEEP DIVE",
+      "DEEP DIVE": "DEEP DIVE",
+      "FAN_REACTION": "FAN REACTION",
+      "FEEDBACK": "FAN REACTION",
+      "REACTION": "FAN REACTION",
+      "OUTRO": "SUBSCRIBE",
+      "CTA": "SUBSCRIBE",
+      "SUBSCRIBE": "SUBSCRIBE",
+      "ENDING": "OUTRO"
+    },
+    "allow_deep_dive_in_shorts": false,
+    "outro_keywords": ["subscribe", "follow", "like", "comment", "channel", "bell icon", "मिलते हैं"]
+  },
+  "seo": {
+    "channel_name": "Sugoivox Hindi",
+    "title_ideal_min": 60,
+    "title_ideal_max": 70,
+    "title_hard_max": 100,
+    "description_min_words": 150,
+    "hashtags_min": 3,
+    "hashtags_max": 5,
+    "tags_max_chars": 490,
+    "require_chapters_long": true,
+    "include_chapters_shorts": true,
+    "base_tags": [
+      "Sugoivox Hindi",
+      "anime news hindi",
+      "latest anime updates 2027",
+      "anime updates hindi",
+      "hindi anime",
+      "upcoming anime 2027",
+      "indian anime fans",
+      "anime documentary hindi",
+      "hinglish anime news",
+      "new anime announcements"
+    ],
+    "default_hashtags": [
+      "#AnimeNewsHindi",
+      "#SugoivoxHindi",
+      "#AnimeUpdates"
+    ]
   },
   "audio": {
     "bgm_path": "raw_clips/bgm.mp3",
@@ -114,14 +258,14 @@
     "text_muted": "#C8CFE3",
     "badge_defaults": [
       "BREAKING UPDATE",
-      "NEW RELEASE",
+      "ANIME UPDATE",
       "FAN REACTION",
       "DEEP DIVE",
-      "WHAT'S NEXT"
+      "SUBSCRIBE"
     ],
     "font_path": "",
-    "subtitle_font_size_shorts": 56,
-    "subtitle_font_size_documentary": 44
+    "subtitle_font_size_shorts": 52,
+    "subtitle_font_size_documentary": 42
   },
   "youtube": {
     "client_secrets_file": "client_secrets.json",
@@ -133,7 +277,9 @@
     "max_uploads_per_day": 5,
     "recent_videos_limit": 20,
     "default_tags": [
+      "Sugoivox Hindi",
       "anime news hindi",
+      "latest anime updates 2027",
       "anime updates",
       "hindi anime",
       "upcoming anime",
