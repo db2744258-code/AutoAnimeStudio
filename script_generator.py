@@ -181,10 +181,10 @@ def _normalize_plan(
         if pos not in VALID_AVATAR_POSITIONS:
             pos = "bottom_right"
 
-        # Enforce smooth non-glitchy transitions for consistent host presentation
-        trans = str(sc.get("avatar_transition", "fade")).lower()
-        if trans not in ("fade", "slide", "none"):
-            trans = "fade"
+        # Restore original dynamic anime avatar transitions (O5gtxSQMiVU style)
+        trans = str(sc.get("avatar_transition", "slide")).lower()
+        if trans not in VALID_AVATAR_TRANSITIONS:
+            trans = "slide"
 
         expr = str(sc.get("avatar_expression", "talking")).lower()
         if expr not in VALID_AVATAR_EXPRESSIONS:
@@ -365,7 +365,7 @@ Badges: {style.get("typography", {}).get("badge_labels", ["BREAKING UPDATE", "FA
 2. `narration_hindi`: Natural spoken Hindi in Devanagari mixed with crisp English anime names/terms (e.g., "Season 3", "Trailer", "Release Date", "Studio MAPPA") optimized for Google AI Studio (Gemini 3.8 TTS) expressive narration!
 3. `subtitle_text`: Punchy short Hinglish (Roman script, easy to read cleanly across ALL fonts without missing Devanagari glyphs, max 50-65 chars per scene for Shorts).
 4. SINGLE CONSISTENT HOST AVATAR: Keep the exact same channel host avatar throughout. Vary `avatar_position` naturally across scenes (`center`, `bottom_left`, `bottom_right`, `left_half`, `right_half`, and use `hidden` on intense `CLIP_CUT` scenes so that anime's official visual shines!).
-5. Use smooth `avatar_transition` (`fade`, `slide`, `none`) keeping the host facing one consistent direction (never flip horizontally).
+5. Vary `avatar_transition` dynamically across scenes (`slide`, `fade`, `pop_zoom`, `glitch`, `speedline_dash`, `none`) matching the original O5gtxSQMiVU host effect — hide the avatar on intense full-artwork scenes and bring it back cleanly when narrating (never flip horizontally).
 6. Set `avatar_expression` (`shocked`, `excited`, `talking`, `idle`) appropriately.
 7. Set `visual_search_query` and `topic_label` for EVERY scene with the EXACT anime/character/topic name spoken in that scene (e.g., "Joya no Kane Japan temple bell", "Blue Archive New Year PV", "Hirayasumi Gen Hoshino", "Lucky Star 20th Anniversary", "DanMachi Year of the Sheep") so no image is repeated across unrelated news segments!
 8. `chapter_badge` must accurately match the segment: HOOK -> "BREAKING UPDATE", short news blurbs -> "ANIME UPDATE" (NEVER "DEEP DIVE" in Shorts), fan reaction -> "FAN REACTION", outro/CTA -> "SUBSCRIBE" or "OUTRO".
