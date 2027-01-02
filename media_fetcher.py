@@ -678,12 +678,18 @@ def fetch_web_promo_clip_ytdlp(
     targets.append((f"ytsearch3:{query} official trailer PV", "Source: Promotional Clip"))
 
     out_tmpl = str(out_raw_mp4.with_suffix(".%(ext)s"))
+    cookie_file = Path(__file__).resolve().parent / "youtube_cookies.txt"
+    cookie_args: list[str] = []
+    if cookie_file.exists() and cookie_file.stat().st_size > 100:
+        cookie_args = ["--cookies", str(cookie_file)]
+
     for target, label in targets:
         cmd = [
             str(Path(__import__("sys").executable)),
             "-m", "yt_dlp",
             "--no-playlist",
             "--no-warnings",
+            *cookie_args,
             "--extractor-args", "youtube:player_client=android,web",
             "--match-filter", "duration > 10 & duration < 300",
             "--max-downloads", "1",
