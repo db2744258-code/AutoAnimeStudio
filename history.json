@@ -29,6 +29,12 @@
       "url": "https://myanimelist.net/news/75123022?_location=rss",
       "covered_at": "2027-01-02T06:07:50.843265+00:00",
       "video_id": "l45_alip1p8"
+    },
+    {
+      "title": "Mushoku Tensei: Jobless Reincarnation Season 3 Anime's Part 2 Airs in July 2027",
+      "url": "https://www.animenewsnetwork.com/news/2027-01-01/mushoku-tensei-jobless-reincarnation-season-3-anime-part-2-airs-in-july-2027/.245375",
+      "covered_at": "2027-01-02T06:34:26.658685+00:00",
+      "video_id": "djXhVIqLaFU"
     }
   ],
   "uploads": [
@@ -81,6 +87,16 @@
       "uploaded_at": "2027-01-02T06:07:50.843265+00:00",
       "local_date": "2027-01-02",
       "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20270102_113750_winter_2027_simulcast_list_winter_2027_anime_sim"
+    },
+    {
+      "video_id": "djXhVIqLaFU",
+      "youtube_url": "https://youtu.be/djXhVIqLaFU",
+      "title": "Mushoku Tensei Season 3 Part 2 Announced For July 2027! #Shorts",
+      "format": "shorts",
+      "privacy_status": "public",
+      "uploaded_at": "2027-01-02T06:34:26.658685+00:00",
+      "local_date": "2027-01-02",
+      "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20270102_120426_mushoku_tensei_season_3_part_2_announced_for_jul"
     }
   ]
 }
