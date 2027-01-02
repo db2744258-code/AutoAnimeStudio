@@ -260,17 +260,24 @@ def _transform_image_to_clip(
 
     # On Shorts, keep foreground between y=15% and y=63% so top UI, avatar, subtitles & bottom UI never collide
     fg_y_expr = "H*0.15+(H*0.48-h)/2" if is_vert else "(H-h)/2-H*0.04"
+    total_frames = max(15, int(round(duration_sec * fps)))
     zoom_in = (direction_idx % 2 == 0)
-    z_expr = "min(zoom+0.0009,1.08)" if zoom_in else "if(eq(on,1),1.08,max(zoom-0.0009,1.00))"
+    # Use d=total_frames on a single input frame so `on` advances cleanly (smooth real Ken Burns!)
+    step = 0.08 / float(max(1, total_frames))
+    if zoom_in:
+        z_expr = f"min(1.0+{step:.6f}*on,1.08)"
+    else:
+        z_expr = f"max(1.08-{step:.6f}*on,1.00)"
 
     fc = (
         f"[0:v]split=2[bg_in][fg_in];"
         f"[bg_in]scale={width}:{height}:force_original_aspect_ratio=increase,"
-        f"crop={width}:{height},gblur=sigma={blur_sigma},eq=brightness={bg_darken:.2f}:saturation=0.85[bg];"
+        f"crop={width}:{height},gblur=sigma={blur_sigma},eq=brightness={bg_darken:.2f}:saturation=0.85,"
+        f"fps={fps},loop={total_frames}:1:0,setpts=N/({fps}*TB)[bg];"
         f"[fg_in]scale={fit_w * 2}:{fit_h * 2},"
-        f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={fit_w}x{fit_h}:fps={fps},"
+        f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s={fit_w}x{fit_h}:fps={fps},"
         f"pad=iw+6:ih+6:3:3:color={border_col}[fg];"
-        f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr},"
+        f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr}:shortest=1,"
         f"eq=contrast=1.04:saturation=1.06"
         f"{credit_filter},"
         f"fps={fps},format=yuv420p[vout]"
@@ -278,7 +285,6 @@ def _transform_image_to_clip(
 
     run_ffmpeg(
         [
-            "-loop", "1",
             "-i", str(image_path),
             "-filter_complex", fc,
             "-map", "[vout]",
@@ -416,6 +422,51 @@ def _anilist_fetch_media(query: str, used_urls: set[str], timeout: int = 10) -> 
         except Exception as exc:
             logger.debug("AniList lookup skipped for '%s': %s", q, exc)
     return None, None
+
+
+def _is_roundup_article(title_hint: str) -> bool:
+    low = (title_hint or "").lower()
+    return any(k in low for k in ("simulcast", "list", "roundup", "lineup", "top ", "best ", "new year", "tracker", "season preview"))
+
+
+def _anilist_fetch_topic_gallery(title_hint: str, used_urls: set[str], limit: int = 8, timeout: int = 12) -> list[str]:
+    """Fetch covers, banners, and character visuals STRICTLY matching the target anime (no random series!)."""
+    gql = (
+        "query($s:String){Page(page:1,perPage:3){media(search:$s,type:ANIME,sort:POPULARITY_DESC){"
+        "title{romaji english} coverImage{extraLarge large} bannerImage "
+        "characters(perPage:8,sort:FAVOURITES_DESC){nodes{image{large}}}}}}"
+    )
+    out: list[str] = []
+    seen = set(used_urls)
+    for q in _query_variants(title_hint):
+        try:
+            resp = requests.post(
+                "https://graphql.anilist.co",
+                json={"query": gql, "variables": {"s": q}},
+                headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
+                timeout=timeout,
+            )
+            if resp.status_code != 200:
+                continue
+            rows = (((resp.json().get("data") or {}).get("Page") or {}).get("media") or [])
+            for row in rows:
+                for cand in (row.get("bannerImage"), (row.get("coverImage") or {}).get("extraLarge"), (row.get("coverImage") or {}).get("large")):
+                    u = str(cand or "")
+                    if u and u not in seen:
+                        seen.add(u)
+                        out.append(u)
+                for node in ((row.get("characters") or {}).get("nodes") or []):
+                    u = str(((node.get("image") or {}).get("large")) or "")
+                    if u and u not in seen:
+                        seen.add(u)
+                        out.append(u)
+                if len(out) >= limit:
+                    return out[:limit]
+            if out:
+                return out[:limit]
+        except Exception as exc:
+            logger.debug("AniList topic gallery skipped for '%s': %s", q, exc)
+    return out[:limit]
 
 
 def _anilist_fetch_seasonal_images(
@@ -685,13 +736,18 @@ def fetch_and_prepare_media(
             raw_images.append(dest)
             logger.info("Downloaded promo still for '%s': %s", title_hint[:40], dest.name)
 
-    # Free AniList GraphQL fallback (works reliably on cloud runners when RSS/Jikan returns 0 images)
-    if len(raw_images) < 3:
+    # Free AniList GraphQL fallback:
+    # - Single-anime news (e.g. Mushoku Tensei): ONLY that anime's banners/covers/characters!
+    # - Roundup/list news (e.g. Winter 2027 Simulcast List): seasonal anime covers!
+    if len(raw_images) < 5:
         used_init = set(image_urls)
-        al_img, _ = _anilist_fetch_media(title_hint, used_init)
-        al_urls = ([al_img] if al_img else []) + _anilist_fetch_seasonal_images(
-            title_hint, used_init | ({al_img} if al_img else set()), limit=8
-        )
+        if _is_roundup_article(title_hint):
+            al_urls = _anilist_fetch_seasonal_images(title_hint, used_init, limit=8)
+        else:
+            al_urls = _anilist_fetch_topic_gallery(title_hint, used_init, limit=8)
+            if not al_urls:
+                al_img, _ = _anilist_fetch_media(title_hint, used_init)
+                al_urls = [al_img] if al_img else []
         for idx, url in enumerate(al_urls[: max(4, max_topic_images - len(raw_images))]):
             h = hashlib.md5(url.encode("utf-8")).hexdigest()[:8]
             dest = dl_dir / f"anilist_{idx:02d}_{h}.jpg"
@@ -863,6 +919,7 @@ def fetch_scene_media_map(
     used_queries: set[str] = set()
     scene_media_map: dict[str, dict[str, str]] = {}
     web_clips_used = 0
+    ytdlp_bot_blocked = False
 
     for idx, sc in enumerate(plan.get("scenes") or [], start=1):
         sid = str(int(sc.get("scene_id", idx)))
@@ -878,13 +935,21 @@ def fetch_scene_media_map(
             query = raw_q_alt
         used_queries.add(q_norm)
 
-        # 1. Try short fair-use muted video clip via yt-dlp (AniList/Jikan official trailer URL first, then ytsearch)
+        # 1. Try short fair-use muted video clip via yt-dlp (skip immediately if IP hit YouTube bot-check)
         al_img_url, al_trailer_url = _anilist_fetch_media(query, used_urls)
-        if allow_web_clips and web_clips_used < max_web_clips and str(sc.get("visual_cue", "")).upper() != "FEEDBACK_CARD":
+        if (
+            allow_web_clips
+            and not ytdlp_bot_blocked
+            and web_clips_used < max_web_clips
+            and str(sc.get("visual_cue", "")).upper() != "FEEDBACK_CARD"
+        ):
             h_q = hashlib.md5(query.encode("utf-8")).hexdigest()[:8]
             raw_vid = dl_dir / f"web_raw_{sid}_{h_q}.mp4"
             direct_tr_url = al_trailer_url or _jikan_fetch_trailer_url(query, jikan_base)
-            found = fetch_web_promo_clip_ytdlp(query, raw_vid, timeout_sec=55, direct_url=direct_tr_url)
+            found = fetch_web_promo_clip_ytdlp(query, raw_vid, timeout_sec=40, direct_url=direct_tr_url)
+            if not found and direct_tr_url:
+                ytdlp_bot_blocked = True
+                logger.warning("YouTube bot-check/block detected on runner IP — skipping further yt-dlp attempts to save time.")
             if found:
                 src_p, src_label = found
                 dur = get_media_duration(src_p)
