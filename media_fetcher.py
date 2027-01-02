@@ -143,27 +143,15 @@ def create_documentary_backdrop(
     img = Image.alpha_composite(img.convert("RGBA"), glow)
     draw = ImageDraw.Draw(img, "RGBA")
 
-    dot_step = max(22, width // 46)
-    for y in range(0, height, dot_step):
-        for x in range(0, width, dot_step):
-            dist = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-            alpha = max(6, min(30, int(34 * (dist / max(width, height)))))
-            draw.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(255, 255, 255, alpha))
-
-    for _ in range(28):
-        angle_offset = rng.randint(-width // 2, width)
-        alpha = rng.randint(12, 36)
-        lw = rng.randint(2, 5)
-        col = c_acc1 if rng.random() > 0.35 else c_acc2
-        draw.line(
-            [(angle_offset, height), (angle_offset + int(width * 0.45), 0)],
-            fill=(*col, alpha),
-            width=lw,
-        )
+    # Subtle clean cinema vignette instead of harsh diagonal striped grid
+    glow_edge = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ge = ImageDraw.Draw(glow_edge)
+    ge.ellipse([int(width * 0.65), -int(height * 0.2), int(width * 1.25), int(height * 0.7)], fill=(*c_acc2, 28))
+    glow_edge = glow_edge.filter(ImageFilter.GaussianBlur(radius=110))
+    img = Image.alpha_composite(img, glow_edge)
+    draw = ImageDraw.Draw(img, "RGBA")
 
     pad = max(24, width // 36)
-    draw.rectangle([pad, pad, width - pad, height - pad], outline=(*c_acc1, 130), width=4)
-    draw.rectangle([pad + 12, pad + 12, width - pad - 12, height - pad - 12], outline=(*c_acc2, 60), width=2)
 
     # Strict 85%-max-width centered auto word-wrapped headline (only when title_hint is non-empty)
     font_path = find_display_font()
@@ -255,21 +243,33 @@ def _transform_image_to_clip(
         )
         return out_mp4
 
-    # Real artwork: blurred bg + full uncropped fit/contain foreground placed cleanly inside Shorts safe zone
+    # Real artwork: blurred bg + full uncropped fit/contain foreground with aspect-safe Ken Burns zoom
     is_vert = height > width
-    fg_w = int(width * (0.90 if is_vert else 0.94))
-    fg_h = int(height * (0.48 if is_vert else 0.80))
-    fg_w -= fg_w % 2
-    fg_h -= fg_h % 2
+    max_fg_w = int(width * (0.90 if is_vert else 0.94))
+    max_fg_h = int(height * (0.48 if is_vert else 0.80))
+    try:
+        with Image.open(image_path) as im_sz:
+            iw, ih = im_sz.size
+    except Exception:
+        iw, ih = 16, 9
+    scale_fit = min(max_fg_w / float(max(1, iw)), max_fg_h / float(max(1, ih)))
+    fit_w = max(2, int(iw * scale_fit))
+    fit_h = max(2, int(ih * scale_fit))
+    fit_w -= fit_w % 2
+    fit_h -= fit_h % 2
+
     # On Shorts, keep foreground between y=15% and y=63% so top UI, avatar, subtitles & bottom UI never collide
     fg_y_expr = "H*0.15+(H*0.48-h)/2" if is_vert else "(H-h)/2-H*0.04"
+    zoom_in = (direction_idx % 2 == 0)
+    z_expr = "min(zoom+0.0009,1.08)" if zoom_in else "if(eq(on,1),1.08,max(zoom-0.0009,1.00))"
 
     fc = (
         f"[0:v]split=2[bg_in][fg_in];"
         f"[bg_in]scale={width}:{height}:force_original_aspect_ratio=increase,"
         f"crop={width}:{height},gblur=sigma={blur_sigma},eq=brightness={bg_darken:.2f}:saturation=0.85[bg];"
-        f"[fg_in]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease,"
-        f"pad=iw+8:ih+8:4:4:color={border_col}[fg];"
+        f"[fg_in]scale={fit_w * 2}:{fit_h * 2},"
+        f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={fit_w}x{fit_h}:fps={fps},"
+        f"pad=iw+6:ih+6:3:3:color={border_col}[fg];"
         f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr},"
         f"eq=contrast=1.04:saturation=1.06"
         f"{credit_filter},"
@@ -361,28 +361,129 @@ def _resolve_special_query(query: str, config: dict[str, Any]) -> str:
     return q
 
 
-def _jikan_fetch_image(query: str, jikan_base: str, used_urls: set[str], timeout: int = 10) -> Optional[str]:
-    """Search Jikan/MyAnimeList characters then anime endpoints, avoiding already-used URLs."""
-    q = (query or "").strip()
+def _query_variants(query: str) -> list[str]:
+    """Generate clean progressively shorter search queries so AniList/Jikan/Wikimedia hit real results."""
+    q = re.sub(r"\s+", " ", (query or "").strip())
     if not q:
-        return None
-    for endpoint in ("characters", "anime"):
+        return []
+    noise = r"\b(official|trailer|pv|teaser|visual|key|simulcast|list|announced|announcement|news|update|project|winter|spring|summer|fall|2025|2026|2027|season\s*\d+|hindi|dub|india|tracker)\b"
+    variants: list[str] = [q]
+    head = re.split(r"[:|\-/]", q)[0].strip()
+    if head and head.lower() != q.lower() and len(head) >= 3:
+        variants.append(head)
+    stripped = re.sub(noise, " ", q, flags=re.IGNORECASE)
+    stripped = re.sub(r"\s+", " ", stripped).strip(" :,-")
+    if stripped and stripped.lower() not in {v.lower() for v in variants} and len(stripped) >= 3:
+        variants.append(stripped)
+        words = stripped.split()
+        if len(words) > 3:
+            variants.append(" ".join(words[:3]))
+    return variants[:4]
+
+
+def _anilist_fetch_media(query: str, used_urls: set[str], timeout: int = 10) -> tuple[Optional[str], Optional[str]]:
+    """Query free AniList GraphQL API (no key, cloud-friendly) for high-res official art + trailer URL."""
+    gql = (
+        "query($s:String){Page(page:1,perPage:5){media(search:$s,type:ANIME,sort:POPULARITY_DESC){"
+        "coverImage{extraLarge large} bannerImage trailer{id site}}}}"
+    )
+    for q in _query_variants(query):
         try:
-            resp = requests.get(
-                f"{jikan_base}/{endpoint}",
-                params={"q": q, "limit": 4},
-                headers={"User-Agent": USER_AGENT},
+            resp = requests.post(
+                "https://graphql.anilist.co",
+                json={"query": gql, "variables": {"s": q}},
+                headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
                 timeout=timeout,
             )
-            if resp.status_code == 200:
-                rows = resp.json().get("data") or []
-                for row in rows:
-                    jpg = (row.get("images") or {}).get("jpg") or {}
-                    url = jpg.get("large_image_url") or jpg.get("image_url")
-                    if url and str(url) not in used_urls:
-                        return str(url)
+            if resp.status_code != 200:
+                continue
+            rows = (((resp.json().get("data") or {}).get("Page") or {}).get("media") or [])
+            img_found: Optional[str] = None
+            trailer_found: Optional[str] = None
+            for row in rows:
+                tr = row.get("trailer") or {}
+                if not trailer_found and str(tr.get("site", "")).lower() == "youtube" and tr.get("id"):
+                    trailer_found = f"https://www.youtube.com/watch?v={tr['id']}"
+                cov = row.get("coverImage") or {}
+                for cand in (row.get("bannerImage"), cov.get("extraLarge"), cov.get("large")):
+                    if cand and str(cand) not in used_urls:
+                        img_found = str(cand)
+                        break
+                if img_found:
+                    break
+            if img_found or trailer_found:
+                return img_found, trailer_found
         except Exception as exc:
-            logger.debug("Jikan %s lookup skipped for '%s': %s", endpoint, q, exc)
+            logger.debug("AniList lookup skipped for '%s': %s", q, exc)
+    return None, None
+
+
+def _anilist_fetch_seasonal_images(
+    title_hint: str,
+    used_urls: set[str],
+    limit: int = 8,
+    timeout: int = 12,
+) -> list[str]:
+    """Fetch official seasonal anime covers/banners from AniList (e.g. 'Winter 2027 Simulcast List')."""
+    low = (title_hint or "").lower()
+    season_map = {"winter": "WINTER", "spring": "SPRING", "summer": "SUMMER", "fall": "FALL", "autumn": "FALL"}
+    season = next((v for k, v in season_map.items() if k in low), "")
+    ym = re.search(r"\b(202[4-9])\b", low)
+    year = int(ym.group(1)) if ym else 0
+    if season and year:
+        gql = (
+            "query($season:MediaSeason,$year:Int,$n:Int){"
+            "Page(page:1,perPage:$n){media(season:$season,seasonYear:$year,type:ANIME,sort:POPULARITY_DESC){"
+            "coverImage{extraLarge large} bannerImage}}}"
+        )
+        variables: dict[str, Any] = {"season": season, "year": year, "n": limit}
+    else:
+        gql = (
+            "query($n:Int){Page(page:1,perPage:$n){media(type:ANIME,sort:TRENDING_DESC){"
+            "coverImage{extraLarge large} bannerImage}}}"
+        )
+        variables = {"n": limit}
+    out: list[str] = []
+    try:
+        resp = requests.post(
+            "https://graphql.anilist.co",
+            json={"query": gql, "variables": variables},
+            headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
+            timeout=timeout,
+        )
+        if resp.status_code == 200:
+            for row in (((resp.json().get("data") or {}).get("Page") or {}).get("media") or []):
+                cov = row.get("coverImage") or {}
+                for cand in (row.get("bannerImage"), cov.get("extraLarge"), cov.get("large")):
+                    u = str(cand or "")
+                    if u and u not in used_urls and u not in out:
+                        out.append(u)
+                        break
+    except Exception as exc:
+        logger.warning("AniList seasonal/trending lookup failed: %s", exc)
+    return out
+
+
+def _jikan_fetch_image(query: str, jikan_base: str, used_urls: set[str], timeout: int = 10) -> Optional[str]:
+    """Search Jikan/MyAnimeList anime then characters endpoints, avoiding already-used URLs."""
+    for q in _query_variants(query):
+        for endpoint in ("anime", "characters"):
+            try:
+                resp = requests.get(
+                    f"{jikan_base}/{endpoint}",
+                    params={"q": q, "limit": 4},
+                    headers={"User-Agent": USER_AGENT},
+                    timeout=timeout,
+                )
+                if resp.status_code == 200:
+                    rows = resp.json().get("data") or []
+                    for row in rows:
+                        jpg = (row.get("images") or {}).get("jpg") or {}
+                        url = jpg.get("large_image_url") or jpg.get("image_url")
+                        if url and str(url) not in used_urls:
+                            return str(url)
+            except Exception as exc:
+                logger.debug("Jikan %s lookup skipped for '%s': %s", endpoint, q, exc)
     return None
 
 
@@ -584,7 +685,21 @@ def fetch_and_prepare_media(
             raw_images.append(dest)
             logger.info("Downloaded promo still for '%s': %s", title_hint[:40], dest.name)
 
-    # Only create empty documentary backdrop if ZERO real images exist (avoid ugly blank filler scenes!)
+    # Free AniList GraphQL fallback (works reliably on cloud runners when RSS/Jikan returns 0 images)
+    if len(raw_images) < 3:
+        used_init = set(image_urls)
+        al_img, _ = _anilist_fetch_media(title_hint, used_init)
+        al_urls = ([al_img] if al_img else []) + _anilist_fetch_seasonal_images(
+            title_hint, used_init | ({al_img} if al_img else set()), limit=8
+        )
+        for idx, url in enumerate(al_urls[: max(4, max_topic_images - len(raw_images))]):
+            h = hashlib.md5(url.encode("utf-8")).hexdigest()[:8]
+            dest = dl_dir / f"anilist_{idx:02d}_{h}.jpg"
+            if _download_image(url, dest, timeout=12):
+                raw_images.append(dest)
+                logger.info("Downloaded AniList official visual for '%s': %s", title_hint[:40], dest.name)
+
+    # Only create empty documentary backdrop if ZERO real images exist anywhere
     if not raw_images:
         bg_path = PREPARED_MEDIA_DIR / "backdrop_still_00.jpg"
         create_documentary_backdrop(
@@ -763,11 +878,12 @@ def fetch_scene_media_map(
             query = raw_q_alt
         used_queries.add(q_norm)
 
-        # 1. Try short fair-use muted video clip via yt-dlp (official Jikan trailer URL first, then ytsearch)
+        # 1. Try short fair-use muted video clip via yt-dlp (AniList/Jikan official trailer URL first, then ytsearch)
+        al_img_url, al_trailer_url = _anilist_fetch_media(query, used_urls)
         if allow_web_clips and web_clips_used < max_web_clips and str(sc.get("visual_cue", "")).upper() != "FEEDBACK_CARD":
             h_q = hashlib.md5(query.encode("utf-8")).hexdigest()[:8]
             raw_vid = dl_dir / f"web_raw_{sid}_{h_q}.mp4"
-            direct_tr_url = _jikan_fetch_trailer_url(query, jikan_base)
+            direct_tr_url = al_trailer_url or _jikan_fetch_trailer_url(query, jikan_base)
             found = fetch_web_promo_clip_ytdlp(query, raw_vid, timeout_sec=55, direct_url=direct_tr_url)
             if found:
                 src_p, src_label = found
@@ -805,9 +921,9 @@ def fetch_scene_media_map(
                         logger.info("Scene %s mapped to web clip (%s): %s", sid, src_label, query)
                         continue
 
-        # 2. Fallback cleanly to matching official high-res image (Jikan/MAL -> Wikimedia)
-        img_url = _jikan_fetch_image(query, jikan_base, used_urls)
-        time.sleep(0.3)
+        # 2. Fallback cleanly to matching official high-res image (AniList -> Jikan/MAL -> Wikimedia)
+        img_url = al_img_url or _jikan_fetch_image(query, jikan_base, used_urls)
+        time.sleep(0.25)
         if not img_url:
             img_url = _wikimedia_fetch_image(query, used_urls)
         if not img_url:
@@ -826,17 +942,54 @@ def fetch_scene_media_map(
                 blur_sigma=blur_sigma, bg_darken=bg_darken,
             )
             scene_media_map[sid] = {"path": str(out_still), "kind": "IMAGE", "credit": credit_img, "query": query}
+            # Merge into global still_zooms pool so sub-slices NEVER fall back to empty backdrop!
+            manifest.setdefault("still_zooms", []).append(
+                {
+                    "path": str(out_still),
+                    "image_path": str(img_p),
+                    "kind": "STILL_ZOOM",
+                    "duration_sec": max(4.0, float(sc.get("duration_hint", 4.0))),
+                    "credit": credit_img,
+                }
+            )
             logger.info("Scene %s mapped to official illustration: %s", sid, query)
         except Exception as exc:
-            logger.debug("Scene %s image clip transform failed: %s", sid, exc)
+            logger.warning("Scene %s image clip transform failed: %s", sid, exc)
+
+    # Remove blank backdrop placeholder from still_zooms pool once ANY real anime artwork exists
+    all_stills = manifest.get("still_zooms") or []
+    real_stills = [s for s in all_stills if not Path(str(s.get("image_path", ""))).name.startswith("backdrop_still_")]
+    if real_stills:
+        manifest["still_zooms"] = real_stills
+        first_real_img = Path(str(real_stills[0].get("image_path", "")))
+        if first_real_img.exists():
+            base_bg = Path(manifest.get("base_bg", PREPARED_MEDIA_DIR / "documentary_base_bg.jpg"))
+            try:
+                run_ffmpeg(
+                    [
+                        "-i", str(first_real_img),
+                        "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},gblur=sigma=32,eq=brightness=-0.30:saturation=0.82",
+                        "-frames:v", "1",
+                        str(base_bg),
+                    ],
+                    logger=logger,
+                )
+            except Exception as exc:
+                logger.warning("Could not refresh blurred base_bg: %s", exc)
 
     manifest["scene_media_map"] = scene_media_map
     save_json(manifest_path, manifest)
-    logger.info(
-        "Segment-to-visual mapping ready: %d scenes mapped (%d web video clips).",
+    logger.warning(
+        "MEDIA SUMMARY: scenes_mapped=%d | web_video_clips=%d | total_real_stills=%d",
         len(scene_media_map),
         web_clips_used,
+        len(real_stills),
     )
+    if not real_stills and web_clips_used == 0 and bool(media_cfg.get("require_real_media_before_render", True)):
+        raise RuntimeError(
+            "ABORTED: Zero real anime images and zero video clips were fetched — "
+            "refusing to render or upload a blank background video."
+        )
     return scene_media_map
 
 
