@@ -572,6 +572,62 @@ def _wikimedia_fetch_image(query: str, used_urls: set[str], timeout: int = 10) -
     return None
 
 
+def _animethemes_fetch_video_url(query: str, used_video_urls: set[str], timeout: int = 12) -> Optional[tuple[str, str]]:
+    """Query free public AnimeThemes.moe API (NO login, NO YouTube bot-check) for direct HD OP/ED .webm URL."""
+    for q in _query_variants(query):
+        try:
+            resp = requests.get(
+                "https://api.animethemes.moe/anime",
+                params={
+                    "q": q,
+                    "include": "animethemes.animethemeentries.videos",
+                    "page[size]": 3,
+                },
+                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                timeout=timeout,
+            )
+            if resp.status_code != 200:
+                continue
+            animes = resp.json().get("anime") or []
+            for anime in animes:
+                for theme in (anime.get("animethemes") or []):
+                    t_type = str(theme.get("type") or "OP").upper()
+                    label = "Source: Official Opening" if t_type == "OP" else "Source: Official Clip"
+                    for entry in (theme.get("animethemeentries") or []):
+                        for vid in (entry.get("videos") or []):
+                            link = str(vid.get("link") or "").strip()
+                            if link and link.endswith(".webm") and link not in used_video_urls:
+                                return link, label
+        except Exception as exc:
+            logger.debug("AnimeThemes lookup skipped for '%s': %s", q, exc)
+    return None
+
+
+def _download_webm_clip(url: str, dest: Path, max_bytes: int = 18 * 1024 * 1024, timeout: int = 35) -> bool:
+    """Download a direct public .webm video clip safely with size/timeout caps."""
+    try:
+        with requests.get(url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=timeout) as resp:
+            if resp.status_code != 200:
+                return False
+            total = 0
+            with dest.open("wb") as f:
+                for chunk in resp.iter_content(chunk_size=131072):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        break
+                    f.write(chunk)
+        if dest.exists() and dest.stat().st_size > 80_000:
+            return True
+        dest.unlink(missing_ok=True)
+        return False
+    except Exception as exc:
+        logger.warning("AnimeThemes clip download failed (%s): %s", url[:60], exc)
+        dest.unlink(missing_ok=True)
+        return False
+
+
 def _jikan_fetch_trailer_url(query: str, jikan_base: str, timeout: int = 10) -> Optional[str]:
     """Fetch official YouTube trailer/PV URL from Jikan/MyAnimeList anime metadata."""
     q = (query or "").strip()
@@ -916,10 +972,46 @@ def fetch_scene_media_map(
     dl_dir.mkdir(parents=True, exist_ok=True)
 
     used_urls: set[str] = set()
+    used_video_urls: set[str] = set()
     used_queries: set[str] = set()
     scene_media_map: dict[str, dict[str, str]] = {}
     web_clips_used = 0
     ytdlp_bot_blocked = False
+
+    # Pre-seed AnimeThemes HD muted OP/ED clips for the main anime topic so manifest["clip_cuts"] is rich immediately!
+    main_topic = str(manifest.get("anime_name") or plan.get("title") or "").strip()
+    if main_topic and allow_web_clips:
+        at_main = _animethemes_fetch_video_url(main_topic, used_video_urls)
+        if at_main:
+            at_url, at_label = at_main
+            used_video_urls.add(at_url)
+            raw_main_webm = dl_dir / "animethemes_main.webm"
+            if _download_webm_clip(at_url, raw_main_webm):
+                m_dur = get_media_duration(raw_main_webm)
+                if m_dur >= clip_min + 2.0:
+                    extra_cuts = manifest.setdefault("clip_cuts", [])
+                    for p_idx, ratio in enumerate((0.18, 0.42, 0.68)):
+                        cut_len = round(min(clip_max, max(clip_min, 3.6)), 2)
+                        start_t = min(max(1.0, m_dur * ratio), max(0.0, m_dur - cut_len - 0.5))
+                        out_clip = PREPARED_MEDIA_DIR / f"at_main_cut_{p_idx:02d}.mp4"
+                        try:
+                            _transform_video_snippet(
+                                raw_main_webm, out_clip, start_t, cut_len, width, height, fps,
+                                accent_hex, at_label, blur_sigma, bg_darken,
+                            )
+                            extra_cuts.append(
+                                {
+                                    "path": str(out_clip),
+                                    "kind": "CLIP_CUT",
+                                    "source_file": raw_main_webm.name,
+                                    "duration_sec": cut_len,
+                                    "credit": at_label,
+                                }
+                            )
+                            web_clips_used += 1
+                            logger.info("AnimeThemes main cut %d ready (%s): %s", p_idx, at_label, main_topic[:40])
+                        except Exception as exc:
+                            logger.warning("AnimeThemes main cut %d failed: %s", p_idx, exc)
 
     for idx, sc in enumerate(plan.get("scenes") or [], start=1):
         sid = str(int(sc.get("scene_id", idx)))
@@ -935,7 +1027,42 @@ def fetch_scene_media_map(
             query = raw_q_alt
         used_queries.add(q_norm)
 
-        # 1. Try short fair-use muted video clip via yt-dlp (skip immediately if IP hit YouTube bot-check)
+        # 1a. Try direct AnimeThemes.moe HD OP/ED clip FIRST (zero login, zero bot-check!)
+        if allow_web_clips and web_clips_used < max_web_clips + 3 and str(sc.get("visual_cue", "")).upper() != "FEEDBACK_CARD":
+            at_found = _animethemes_fetch_video_url(query, used_video_urls)
+            if at_found:
+                at_url, at_label = at_found
+                used_video_urls.add(at_url)
+                h_a = hashlib.md5(at_url.encode("utf-8")).hexdigest()[:8]
+                raw_at = dl_dir / f"at_raw_{sid}_{h_a}.webm"
+                if _download_webm_clip(at_url, raw_at):
+                    dur = get_media_duration(raw_at)
+                    if dur >= clip_min + 0.5:
+                        cut_len = round(min(clip_max, max(clip_min, float(sc.get("duration_hint", 3.8)))), 2)
+                        start_t = min(max(1.0, dur * (0.20 + (idx % 3) * 0.22)), max(0.0, dur - cut_len - 0.5))
+                        out_clip = PREPARED_MEDIA_DIR / f"scene_at_{sid}_{h_a}.mp4"
+                        try:
+                            _transform_video_snippet(
+                                raw_at, out_clip, start_t, cut_len, width, height, fps,
+                                accent_hex, at_label, blur_sigma, bg_darken,
+                            )
+                            manifest.setdefault("clip_cuts", []).append(
+                                {
+                                    "path": str(out_clip),
+                                    "kind": "CLIP_CUT",
+                                    "source_file": raw_at.name,
+                                    "duration_sec": cut_len,
+                                    "credit": at_label,
+                                }
+                            )
+                            scene_media_map[sid] = {"path": str(out_clip), "kind": "VIDEO_CLIP", "credit": at_label, "query": query}
+                            web_clips_used += 1
+                            logger.info("Scene %s mapped to AnimeThemes HD clip (%s): %s", sid, at_label, query)
+                            continue
+                        except Exception as exc:
+                            logger.warning("Scene %s AnimeThemes clip transform failed: %s", sid, exc)
+
+        # 1b. Try short fair-use muted video clip via yt-dlp (skip immediately if IP hit YouTube bot-check)
         al_img_url, al_trailer_url = _anilist_fetch_media(query, used_urls)
         if (
             allow_web_clips
