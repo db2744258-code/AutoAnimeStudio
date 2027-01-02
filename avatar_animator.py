@@ -1,23 +1,20 @@
 """Module 7: avatar_animator.py
 
-Hybrid real-video + PNG talking-avatar engine with restored O5gtxSQMiVU effects:
+Hybrid real-video + PNG talking-avatar engine with smooth O5gtxSQMiVU effects:
   1. Primary (when `avatar/clips/*.webm` exist):
-     Uses your REAL muted transparent talking-host WebM video clips (VP9 alpha,
-     zero audio!) mapped dynamically to every scene segment & expression:
-       - HOOK            -> hook_talking / pointing
-       - OUTRO/SUBSCRIBE -> outro (namaste gesture)
-       - FAN REACTION    -> excited / idle_gesture
-       - BREAKDOWN       -> explaining_1 / explaining_2 / raising_finger
-       - shocked/excited -> shocked / excited
-       - rumor/negative  -> disappointed
-       - default talking -> rotates talking_1 / talking_2 / explaining_* / pointing
-       - silent pauses   -> idle_gesture (calm resting smile/nod!)
+     Uses ONLY the 3 approved continuous muted transparent talking-host WebM
+     clips (VP9 alpha, zero audio!) rotated smoothly across scenes:
+       - `talking_1`    (030cbffa)
+       - `talking_2`    (ccc4a2bd)
+       - `hook_talking` (21ab3c8c_1080p)
+     Never jumps to outro/namaste, shocked, disappointed, excited, pointing,
+     raising_finger, or idle_gesture clips.
   2. Automatic Fallback:
      Falls back cleanly to `avatar/*.png` transparent cutouts if `avatar/clips/` is empty.
-  3. Restored Dynamic O5gtxSQMiVU Effects (borderless cutout, NO dark gray box!):
+  3. Full Dynamic O5gtxSQMiVU Effects (borderless cutout, NO dark gray box!):
      - Dynamic per-scene placement (`center`, `bottom_left`, `bottom_right`,
-       `left_half`, `right_half`, `hidden`)
-     - All anime transitions (`slide`, `fade`, `pop_zoom`, `glitch`, `speedline_dash`, `none`)
+       `left_half`, `right_half`, `hidden` disappear/reappear)
+     - All anime transitions including glitch (`slide`, `fade`, `pop_zoom`, `glitch`, `speedline_dash`, `none`)
      - Shorts bottom safe-zone clearance (always cleanly above subtitles!)
      - Subtle breathing float & voice-energy reactive bounce
 """
@@ -243,6 +240,9 @@ def _load_clip_frames_rgba(clip_path: Path, dec_w: int = 544, dec_h: int = 306, 
     ]
 
 
+APPROVED_TALKING_CLIPS = ("talking_1", "talking_2", "hook_talking")
+
+
 def _pick_clip_for_scene(
     clips: dict[str, Path],
     seg_name: str,
@@ -251,40 +251,17 @@ def _pick_clip_for_scene(
     scene_idx: int,
     last_clip: str,
 ) -> str:
-    """Pick the best real-motion avatar clip matching scene section, emotion, and narration cues."""
-    low = (narration or "").lower()
-    seg_u = (seg_name or "").upper()
-    expr_l = (expr or "").lower()
-
-    if any(k in seg_u for k in ("OUTRO", "CTA", "SUBSCRIBE", "ENDING")) or any(
-        w in low for w in ("subscribe", "सब्सक्राइब", "bell icon")
-    ):
-        candidates = ["outro", "idle_gesture", "excited"]
-    elif seg_u == "HOOK" or scene_idx == 1:
-        candidates = ["hook_talking", "pointing", "shocked", "talking_1"]
-    elif any(w in low for w in ("rumor", "fake", "delay", "cancel", "nahi", "नहीं", "अफवाह", "बंद", "wait", "निराश")):
-        candidates = ["disappointed", "raising_finger", "explaining_2"]
-    elif expr_l == "shocked" or any(w in low for w in ("shock", "twist", "हैरान", "चौंक", "bada reveal", "धमाका")):
-        candidates = ["shocked", "hook_talking", "pointing"]
-    elif expr_l == "excited" or "FAN" in seg_u or "REACTION" in seg_u or "FEEDBACK" in seg_u:
-        candidates = ["excited", "idle_gesture", "talking_2"]
-    elif any(w in low for w in ("fact", "official", "date", "confirm", "release", "studio", "सच्चाई", "कन्फर्म")):
-        candidates = ["raising_finger", "pointing", "explaining_1"]
-    elif "DEEP" in seg_u or "ANALYSIS" in seg_u or "BREAKDOWN" in seg_u:
-        candidates = ["explaining_1", "explaining_2", "talking_2", "raising_finger", "talking_1"]
-    else:
-        candidates = ["talking_1", "talking_2", "explaining_1", "explaining_2", "pointing", "raising_finger"]
-
-    available = [c for c in candidates if c in clips]
-    if not available:
-        available = sorted(clips.keys())
-
-    # Rotate across available options so the exact same clip rarely repeats back-to-back
-    for offset in range(len(available)):
-        pick = available[(scene_idx + offset) % len(available)]
-        if pick != last_clip or len(available) == 1:
-            return pick
-    return available[0]
+    """Rotate ONLY across the 3 approved continuous studio talking clips (no jarring pose clips!)."""
+    pool = [name for name in APPROVED_TALKING_CLIPS if name in clips]
+    if not pool:
+        return sorted(clips.keys())[0]
+    if seg_name == "HOOK" and "hook_talking" in pool:
+        return "hook_talking"
+    # Cycle smoothly across the approved talking clips without back-to-back repeat when >1 exist
+    candidate = pool[(scene_idx - 1) % len(pool)]
+    if len(pool) > 1 and candidate == last_clip:
+        candidate = pool[scene_idx % len(pool)]
+    return candidate
 
 
 def render_avatar_overlay(
@@ -543,12 +520,9 @@ def render_avatar_overlay(
             base_h = max(64, int(canvas_h * target_ratio * scale_mult))
 
             if use_video_clips:
-                # Advance clip cursor faster when voice energy is active, slow gently on pauses
-                clip_cursor += 1.15 if speaking else 0.45
+                # Smooth continuous talking clip (restricted to the 3 approved talking clips!)
+                clip_cursor += 1.05 if speaking else 0.28
                 active_key = seg.get("clip_key") or next(iter(real_clips.keys()))
-                # Switch to calm smile clip during long quiet gaps (unless it's the outro!)
-                if not speaking and amp < 0.06 and idle_key and active_key != "outro":
-                    active_key = idle_key
                 raw_fr = _get_clip_frame(active_key, int(clip_cursor))
                 if raw_fr is not None:
                     th = max(64, (base_h // 8) * 8)
