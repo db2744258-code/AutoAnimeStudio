@@ -310,7 +310,7 @@ def _transform_image_to_clip(
         f"zoompan=z='{z_expr}':x='max(0,min(iw-iw/zoom,iw*{fx:.3f}-(iw/zoom/2)))':y='max(0,min(ih-ih/zoom,ih*{fy:.3f}-(ih/zoom/2)))':d={total_frames}:s={fit_w}x{fit_h}:fps={fps},"
         f"pad=iw+6:ih+6:3:3:color={border_col}[fg];"
         f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr}:shortest=1,"
-        f"eq=contrast=1.04:saturation=1.06"
+        f"eq=contrast=1.12:saturation=1.18"
         f"{credit_filter},"
         f"fps={fps},format=yuv420p[vout]"
     )
@@ -364,7 +364,7 @@ def _transform_video_snippet(
         f"[fg_in]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease,"
         f"pad=iw+8:ih+8:4:4:color={border_col}[fg];"
         f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr},"
-        f"eq=contrast=1.06:saturation=1.08"
+        f"eq=contrast=1.13:saturation=1.20"
         f"{credit_filter},"
         f"fps={fps},format=yuv420p[vout]"
     )
