@@ -339,6 +339,7 @@ Sentiment Snapshot: {fan_fb.get("sentiment_summary", "High hype among anime fans
 MAL Stats: {fan_fb.get("mal_context")}
 Community Threads: {fan_fb.get("community_threads")}
 Recent Viewer Comments on Our Channel: {analytics.get("top_comments", [])}
+High-Demand Viewer Requested Topics: {analytics.get("top_requested_topics", [])}
 
 === CHANNEL ANALYTICS INSIGHTS ===
 Best Keywords: {analytics.get("top_keywords", [])}
