@@ -69,12 +69,16 @@ def build_seo_title(
     if not title:
         title = f"{primary_topic} — Biggest Anime News Update 2027!"
 
-    # Front-load main anime keyword if missing from the first 35 chars
+    # Front-load main anime keyword only if most of its words aren't already in the title start
     pt = (primary_topic or "").strip()
-    if pt and pt.lower() not in title[:42].lower() and len(pt) <= 32:
-        candidate = f"{pt}: {title}"
-        if len(candidate) <= hard_max:
-            title = candidate
+    if pt and len(pt) <= 32:
+        pt_words = [w for w in re.findall(r"[a-z0-9]+", pt.lower()) if len(w) >= 3]
+        head_words = set(re.findall(r"[a-z0-9]+", title[:55].lower()))
+        overlap = (sum(1 for w in pt_words if w in head_words) / float(len(pt_words))) if pt_words else 1.0
+        if pt.lower() not in title[:42].lower() and overlap < 0.65:
+            candidate = f"{pt}: {title}"
+            if len(candidate) <= hard_max:
+                title = candidate
 
     if fmt_name == "shorts" and "#shorts" not in title.lower():
         suffix = " #Shorts"
