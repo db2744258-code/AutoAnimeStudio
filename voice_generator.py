@@ -12,11 +12,12 @@ and timed frame-accurately in `temp_assets/scene_timings.json`.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from utils import (
     CURRENT_PLAN_PATH,
@@ -33,6 +34,11 @@ from utils import (
     run_ffmpeg,
     save_json,
 )
+try:
+    from utils import get_gemini_api_keys, rotate_gemini_api_key  # type: ignore
+except ImportError:  # pragma: no cover - local legacy utils compatibility
+    get_gemini_api_keys = lambda: []  # type: ignore
+    rotate_gemini_api_key = lambda: None  # type: ignore
 
 logger = get_logger("voice_generator")
 
@@ -56,6 +62,32 @@ def apply_pronunciation_fixes(text: str, config: dict[str, Any]) -> str:
     return out
 
 
+def _synthesize_edge_tts_fallback(
+    text: str,
+    out_raw_wav: Path,
+    voice: str = "hi-IN-MadhurNeural",
+    sample_rate: int = 24000,
+) -> Path:
+    """Free unlimited Hindi neural TTS fallback via edge-tts (used ONLY if Gemini TTS times out)."""
+    import edge_tts  # type: ignore
+
+    tmp_mp3 = out_raw_wav.with_suffix(".edge.mp3")
+
+    async def _run() -> None:
+        comm = edge_tts.Communicate(text, voice=voice, rate="+4%")
+        await comm.save(str(tmp_mp3))
+
+    asyncio.run(_run())
+    if not tmp_mp3.exists() or tmp_mp3.stat().st_size < 1000:
+        raise RuntimeError("edge-tts produced empty audio file.")
+    run_ffmpeg(
+        ["-i", str(tmp_mp3), "-ac", "1", "-ar", str(sample_rate), "-c:a", "pcm_s16le", str(out_raw_wav)],
+        logger=logger,
+    )
+    tmp_mp3.unlink(missing_ok=True)
+    return out_raw_wav
+
+
 def _synthesize_scene_wav(
     client: Any,
     model_name: str,
@@ -67,13 +99,25 @@ def _synthesize_scene_wav(
     sample_rate: int,
     max_retries: int,
     base_delay: float,
-    hard_timeout_sec: int = 45,
-) -> Path:
-    """Call Gemini 3.8 TTS for a single scene with a hard thread timeout and save decoded WAV bytes."""
+    hard_timeout_sec: int = 60,
+    edge_voice: str = "hi-IN-MadhurNeural",
+) -> tuple[Path, str]:
+    """Call Gemini 3.8 TTS with key rotation + hard daemon-thread timeout + free edge-tts fallback."""
+
+    def _make_active_client() -> Any:
+        try:
+            rotated_key = rotate_gemini_api_key()
+            if rotated_key:
+                return get_genai_client(api_version="v1beta", timeout_ms=hard_timeout_sec * 1000, api_key=rotated_key)
+        except TypeError:
+            pass
+        return client
 
     def _request_with_model(chosen_model: str) -> bytes:
+        active_client = _make_active_client()
+
         def _invoke():
-            return client.interactions.create(
+            return active_client.interactions.create(
                 model=chosen_model,
                 input=[
                     {
@@ -115,7 +159,7 @@ def _synthesize_scene_wav(
 
         th = threading.Thread(target=_runner, daemon=True)
         th.start()
-        th.join(timeout=max(15, hard_timeout_sec))
+        th.join(timeout=max(20, hard_timeout_sec))
         if th.is_alive():
             raise TimeoutError(f"Hard {hard_timeout_sec}s timeout on TTS model {chosen_model}")
         if err_box[0] is not None:
@@ -127,34 +171,48 @@ def _synthesize_scene_wav(
             raise RuntimeError(f"Gemini TTS ({chosen_model}) returned no audio data.")
         return base64.b64decode(audio_out.data)
 
+    n_keys = max(1, len(get_gemini_api_keys()))
+    primary_tries = min(max(2, n_keys), 3)
     try:
         audio_bytes = retry_call(
             lambda: _request_with_model(model_name),
-            max_retries=max_retries,
+            max_retries=primary_tries,
             base_delay=base_delay,
             logger=logger,
             label=f"TTS[{model_name}]",
         )
+        out_raw_wav.write_bytes(audio_bytes)
+        return out_raw_wav, "gemini"
     except Exception as exc:
         if fallback_model and fallback_model != model_name:
             logger.warning(
-                "Primary TTS model %s failed (%s) — trying fallback %s.",
+                "Primary TTS model %s failed (%s) — trying fallback %s with rotated keys.",
                 model_name,
                 exc,
                 fallback_model,
             )
-            audio_bytes = retry_call(
-                lambda: _request_with_model(fallback_model),
-                max_retries=max(2, max_retries - 1),
-                base_delay=base_delay,
-                logger=logger,
-                label=f"TTS[{fallback_model}]",
-            )
+            try:
+                audio_bytes = retry_call(
+                    lambda: _request_with_model(fallback_model),
+                    max_retries=2,
+                    base_delay=base_delay,
+                    logger=logger,
+                    label=f"TTS[{fallback_model}]",
+                )
+                out_raw_wav.write_bytes(audio_bytes)
+                return out_raw_wav, "gemini"
+            except Exception as fb_exc:
+                logger.warning(
+                    "Fallback Gemini TTS %s also failed (%s) — switching to free edge-tts (%s)!",
+                    fallback_model,
+                    fb_exc,
+                    edge_voice,
+                )
         else:
-            raise
+            logger.warning("Gemini TTS failed (%s) — switching to free edge-tts (%s)!", exc, edge_voice)
 
-    out_raw_wav.write_bytes(audio_bytes)
-    return out_raw_wav
+    _synthesize_edge_tts_fallback(text, out_raw_wav, voice=edge_voice, sample_rate=sample_rate)
+    return out_raw_wav, "edge_tts"
 
 
 def _normalize_scene_wav(raw_wav: Path, clean_wav: Path, target_lufs: float = -16.0) -> Path:
@@ -239,6 +297,9 @@ def generate_voiceover(
     concat_list: list[Path] = []
     timings: list[dict[str, Any]] = []
     cursor = 0.0
+    edge_voice = str(gemini_cfg.get("edge_tts_voice", "hi-IN-MadhurNeural"))
+    use_edge_direct = False
+    consecutive_gemini_fails = 0
 
     for idx, scene in enumerate(scenes, start=1):
         sid = int(scene.get("scene_id", idx))
@@ -255,20 +316,40 @@ def generate_voiceover(
         raw_wav = SCENE_AUDIO_DIR / f"scene_{sid:02d}_raw.wav"
         clean_wav = SCENE_AUDIO_DIR / f"scene_{sid:02d}.wav"
 
-        logger.info("Synthesizing scene %02d/%02d (%s | voice=%s)...", idx, len(scenes), model_name, voice_name)
-        _synthesize_scene_wav(
-            client=client,
-            model_name=model_name,
-            fallback_model=fallback_model,
-            voice_name=voice_name,
-            text=narration,
-            style_prompt=combined_style,
-            out_raw_wav=raw_wav,
-            sample_rate=sample_rate,
-            max_retries=min(2, max_retries),
-            base_delay=base_delay,
-            hard_timeout_sec=hard_timeout_sec,
-        )
+        if use_edge_direct:
+            logger.info("Synthesizing scene %02d/%02d (edge-tts circuit-breaker | voice=%s)...", idx, len(scenes), edge_voice)
+            _synthesize_edge_tts_fallback(narration, raw_wav, voice=edge_voice, sample_rate=sample_rate)
+        else:
+            logger.info("Synthesizing scene %02d/%02d (%s | voice=%s)...", idx, len(scenes), model_name, voice_name)
+            try:
+                _, provider_used = _synthesize_scene_wav(
+                    client=client,
+                    model_name=model_name,
+                    fallback_model=fallback_model,
+                    voice_name=voice_name,
+                    text=narration,
+                    style_prompt=combined_style,
+                    out_raw_wav=raw_wav,
+                    sample_rate=sample_rate,
+                    max_retries=min(2, max_retries),
+                    base_delay=base_delay,
+                    hard_timeout_sec=hard_timeout_sec,
+                    edge_voice=edge_voice,
+                )
+                if provider_used == "gemini":
+                    consecutive_gemini_fails = 0
+                else:
+                    consecutive_gemini_fails += 1
+                    if consecutive_gemini_fails >= 2:
+                        logger.warning("Switching remaining scenes to edge-tts (%s) after 2 Gemini TTS timeouts.", edge_voice)
+                        use_edge_direct = True
+            except Exception as exc:
+                logger.warning("Scene %02d TTS hard-fallback to edge-tts (%s)", sid, exc)
+                _synthesize_edge_tts_fallback(narration, raw_wav, voice=edge_voice, sample_rate=sample_rate)
+                consecutive_gemini_fails += 1
+                if consecutive_gemini_fails >= 2:
+                    logger.warning("Switching remaining scenes to edge-tts (%s) to avoid repeated timeouts.", edge_voice)
+                    use_edge_direct = True
         _normalize_scene_wav(raw_wav, clean_wav, target_lufs=target_lufs)
         dur = get_media_duration(clean_wav)
         if dur <= 0.1:
