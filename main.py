@@ -174,6 +174,8 @@ def run_pipeline(
         try:
             fetch_scene_media_map()
         except Exception as exc:
+            if "ABORTED:" in str(exc):
+                raise
             logger.warning("Per-segment web media mapping skipped: %s", exc)
 
     avatar_overlay: Optional[Path] = AVATAR_OVERLAY_PATH if AVATAR_OVERLAY_PATH.exists() else None
