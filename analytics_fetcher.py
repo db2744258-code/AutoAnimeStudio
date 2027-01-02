@@ -70,20 +70,6 @@ def get_youtube_credentials(config: Optional[dict[str, Any]] = None):
             creds = None
 
     if not creds or not creds.valid:
-        import os
-        import sys
-
-        is_headless = (
-            os.getenv("GITHUB_ACTIONS", "").lower() == "true"
-            or os.getenv("CI", "").lower() == "true"
-            or (sys.platform.startswith("linux") and not os.getenv("DISPLAY") and not os.getenv("WAYLAND_DISPLAY"))
-        )
-        if is_headless:
-            raise RuntimeError(
-                "Headless cloud environment detected and token.json is missing or expired. "
-                "Generate token.json once on your PC using login_youtube.bat and add its JSON "
-                "to the YOUTUBE_TOKEN_JSON secret."
-            )
         if not client_secrets.exists():
             raise FileNotFoundError(
                 f"Missing {client_secrets.name}. Download your YouTube OAuth2 Desktop App "
@@ -236,6 +222,60 @@ def fetch_analytics(output_path: Path = PERFORMANCE_REPORT_PATH) -> dict[str, An
 
         videos.sort(key=lambda x: x["view_count"], reverse=True)
 
+        # Fetch top viewer comments across the channel + detect high-demand topic requests
+        top_comments: list[dict[str, Any]] = []
+        requested_topics: list[dict[str, Any]] = []
+        try:
+            channel_id = channel.get("id", "")
+            if channel_id:
+                c_resp = youtube.commentThreads().list(
+                    part="snippet",
+                    allThreadsRelatedToChannelId=channel_id,
+                    maxResults=50,
+                    order="relevance",
+                ).execute()
+                req_markers = (
+                    "kab", "when", "season", "next video", "banao", "bana do",
+                    "explain", "part 2", "trailer", "release", "update", "please", "?",
+                )
+                req_kw_counts: Counter[str] = Counter()
+                req_examples: dict[str, dict[str, Any]] = {}
+                for item in c_resp.get("items") or []:
+                    snip = item.get("snippet", {})
+                    top_c = snip.get("topLevelComment", {}).get("snippet", {})
+                    text = str(top_c.get("textDisplay", "")).strip()
+                    author = str(top_c.get("authorDisplayName", "Viewer"))
+                    likes = int(top_c.get("likeCount", 0))
+                    replies = int(snip.get("totalReplyCount", 0))
+                    if not text:
+                        continue
+                    entry = {
+                        "author": author,
+                        "text": text[:200],
+                        "likes": likes,
+                        "replies": replies,
+                    }
+                    top_comments.append(entry)
+                    low_t = text.lower()
+                    if any(m in low_t for m in req_markers):
+                        for tok in re.findall(r"[A-Za-z0-9]{4,}", low_t):
+                            if tok not in TOPIC_STOPWORDS and tok not in {"when", "please", "video", "next", "season", "release", "date", "part", "make", "about", "bhai", "banao"}:
+                                req_kw_counts[tok] += 1 + min(5, likes)
+                                if tok not in req_examples or likes > req_examples[tok]["likes"]:
+                                    req_examples[tok] = entry
+                top_comments.sort(key=lambda c: (c["likes"] * 3 + c["replies"]), reverse=True)
+                top_comments = top_comments[:10]
+                for kw, score in req_kw_counts.most_common(5):
+                    requested_topics.append(
+                        {
+                            "topic_keyword": kw,
+                            "demand_score": int(score),
+                            "top_comment": req_examples.get(kw),
+                        }
+                    )
+        except Exception as exc:
+            logger.debug("Optional comment fetch skipped: %s", exc)
+
         # Optional YouTube Analytics API enrichment (past 30 days)
         analytics_summary: dict[str, Any] = {}
         try:
@@ -279,6 +319,8 @@ def fetch_analytics(output_path: Path = PERFORMANCE_REPORT_PATH) -> dict[str, An
             "channel_subscribers": int(channel.get("statistics", {}).get("subscriberCount", 0)),
             "videos_analyzed": len(videos),
             "top_videos": videos[:8],
+            "top_comments": top_comments,
+            "top_requested_topics": requested_topics,
             "all_recent_videos": videos,
             "top_keywords": top_kw,
             "format_performance": {
