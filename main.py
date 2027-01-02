@@ -32,6 +32,7 @@ from utils import (
     get_logger,
     load_config,
 )
+from video_qa import run_video_qa
 from video_renderer import render_final_video
 from voice_generator import generate_voiceover
 from youtube_uploader import upload_video, uploads_today_count
@@ -198,6 +199,10 @@ def run_pipeline(
         )
         results["video_path"] = str(out_vid)
         results["meta_path"] = str(out_meta)
+
+    if out_vid and out_vid.exists() and not skip_upload:
+        logger.info("[9.5/10] Running Gemini Vision 5-frame Auto-QA Gate...")
+        run_video_qa(out_vid, video_format=fmt, block_on_fail=not dry_run)
 
     if _should_run("upload") and not skip_upload:
         logger.info("[10/10] Uploading video + thumbnail to YouTube...")
