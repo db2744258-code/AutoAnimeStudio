@@ -1,15 +1,25 @@
 """Module 7: avatar_animator.py
 
-Restored original dynamic anime avatar engine (from O5gtxSQMiVU) with clean
-borderless transparent real-photo cutouts (NO dark gray box!) and Shorts
-bottom safe-zone clearance:
-  - Per-scene dynamic placement: `center`, `bottom_left`, `bottom_right`,
-    `left_half`, `right_half`, `hidden` (appears/disappears cleanly per scene!)
-  - Full anime-style eased transitions: `slide`, `fade`, `pop_zoom`, `glitch`,
-    `speedline_dash`, `none` (RGB chromatic split + speedline trails + back ease)
-  - Amplitude-based hysteresis lip-sync (`idle.png` <-> `talking.png`) +
-    optional expressions (`shocked.png`, `excited.png`, `blinking.png`)
-  - Subtle breathing float, energy-reactive talk bounce, and periodic natural blinks
+Hybrid real-video + PNG talking-avatar engine with restored O5gtxSQMiVU effects:
+  1. Primary (when `avatar/clips/*.webm` exist):
+     Uses your REAL muted transparent talking-host WebM video clips (VP9 alpha,
+     zero audio!) mapped dynamically to every scene segment & expression:
+       - HOOK            -> hook_talking / pointing
+       - OUTRO/SUBSCRIBE -> outro (namaste gesture)
+       - FAN REACTION    -> excited / idle_gesture
+       - BREAKDOWN       -> explaining_1 / explaining_2 / raising_finger
+       - shocked/excited -> shocked / excited
+       - rumor/negative  -> disappointed
+       - default talking -> rotates talking_1 / talking_2 / explaining_* / pointing
+       - silent pauses   -> idle_gesture (calm resting smile/nod!)
+  2. Automatic Fallback:
+     Falls back cleanly to `avatar/*.png` transparent cutouts if `avatar/clips/` is empty.
+  3. Restored Dynamic O5gtxSQMiVU Effects (borderless cutout, NO dark gray box!):
+     - Dynamic per-scene placement (`center`, `bottom_left`, `bottom_right`,
+       `left_half`, `right_half`, `hidden`)
+     - All anime transitions (`slide`, `fade`, `pop_zoom`, `glitch`, `speedline_dash`, `none`)
+     - Shorts bottom safe-zone clearance (always cleanly above subtitles!)
+     - Subtle breathing float & voice-energy reactive bounce
 """
 
 from __future__ import annotations
@@ -17,6 +27,7 @@ from __future__ import annotations
 import math
 import random
 import subprocess
+import wave
 from pathlib import Path
 from typing import Any, Optional
 
@@ -40,6 +51,8 @@ from utils import (
 
 logger = get_logger("avatar_animator")
 
+AVATAR_CLIPS_DIR = AVATAR_DIR / "clips"
+
 
 def _ease_in_out_cubic(t: float) -> float:
     t = max(0.0, min(1.0, t))
@@ -51,6 +64,18 @@ def _ease_out_back(t: float) -> float:
     c1 = 1.70158
     c3 = c1 + 1.0
     return 1 + c3 * ((t - 1) ** 3) + c1 * ((t - 1) ** 2)
+
+
+def discover_avatar_clips(clips_dir: Path = AVATAR_CLIPS_DIR) -> dict[str, Path]:
+    """Discover real transparent WebM/MOV avatar video clips in `avatar/clips/`."""
+    found: dict[str, Path] = {}
+    if not clips_dir.exists():
+        return found
+    for ext in ("*.webm", "*.mov"):
+        for p in sorted(clips_dir.glob(ext)):
+            if p.is_file() and p.stat().st_size > 10_000:
+                found[p.stem.lower()] = p
+    return found
 
 
 def ensure_avatar_sprites(avatar_dir: Path = AVATAR_DIR, auto_create: bool = True) -> dict[str, Path]:
@@ -90,8 +115,6 @@ def _generate_minimal_fallback_sprites(avatar_dir: Path) -> None:
 
 def analyze_audio_amplitude(wav_path: Path, fps: int, smooth_frames: int = 3) -> np.ndarray:
     """Compute normalized per-frame RMS amplitude envelope from voiceover.wav."""
-    import wave
-
     try:
         with wave.open(str(wav_path), "rb") as wf:
             sample_rate = wf.getframerate()
@@ -135,7 +158,6 @@ def analyze_audio_amplitude(wav_path: Path, fps: int, smooth_frames: int = 3) ->
 def _target_geometry(position: str, canvas_w: int, canvas_h: int) -> tuple[int, int, float, bool]:
     """Return (center_x, bottom_y, scale_height_ratio, visible) matching original O5gtxSQMiVU feel."""
     is_vertical = canvas_h > canvas_w
-    # Keep Shorts avatar cleanly above the subtitle bar (y=0.715) while preserving dynamic placement!
     if position == "hidden":
         return (canvas_w // 2, canvas_h + 200, 0.30 if is_vertical else 0.62, False)
     if position == "center":
@@ -190,6 +212,81 @@ def _draw_speedline_trail(
         canvas_draw.line([(cx - span, yy), (cx + span * 0.4, yy)], fill=(*accent_rgb, alpha), width=6 - (i % 3))
 
 
+def _load_clip_frames_rgba(clip_path: Path, dec_w: int = 544, dec_h: int = 306, fps: int = 30) -> list[Image.Image]:
+    """Decode a muted transparent VP9 WebM clip into RGBA PIL frames (strictly alpha-preserved)."""
+    ffmpeg = require_ffmpeg()
+    dec_cmd = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-c:v", "libvpx-vp9",
+        "-i", str(clip_path),
+        "-an",
+        "-vf", f"scale={dec_w}:{dec_h},fps={fps}",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-",
+    ]
+    if clip_path.suffix.lower() != ".webm":
+        dec_cmd = [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(clip_path),
+            "-an",
+            "-vf", f"scale={dec_w}:{dec_h},fps={fps}",
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-",
+        ]
+    proc = subprocess.run(dec_cmd, capture_output=True, check=False)
+    if proc.returncode != 0 or not proc.stdout:
+        logger.warning("Failed decoding avatar clip %s: %s", clip_path.name, proc.stderr.decode("utf-8", "replace")[-200:])
+        return []
+    frame_bytes = dec_w * dec_h * 4
+    n = len(proc.stdout) // frame_bytes
+    return [
+        Image.frombytes("RGBA", (dec_w, dec_h), proc.stdout[i * frame_bytes : (i + 1) * frame_bytes])
+        for i in range(n)
+    ]
+
+
+def _pick_clip_for_scene(
+    clips: dict[str, Path],
+    seg_name: str,
+    expr: str,
+    narration: str,
+    scene_idx: int,
+    last_clip: str,
+) -> str:
+    """Pick the best real-motion avatar clip matching scene section, emotion, and narration cues."""
+    low = (narration or "").lower()
+    seg_u = (seg_name or "").upper()
+    expr_l = (expr or "").lower()
+
+    if any(k in seg_u for k in ("OUTRO", "CTA", "SUBSCRIBE", "ENDING")) or any(
+        w in low for w in ("subscribe", "सब्सक्राइब", "bell icon")
+    ):
+        candidates = ["outro", "idle_gesture", "excited"]
+    elif seg_u == "HOOK" or scene_idx == 1:
+        candidates = ["hook_talking", "pointing", "shocked", "talking_1"]
+    elif any(w in low for w in ("rumor", "fake", "delay", "cancel", "nahi", "नहीं", "अफवाह", "बंद", "wait", "निराश")):
+        candidates = ["disappointed", "raising_finger", "explaining_2"]
+    elif expr_l == "shocked" or any(w in low for w in ("shock", "twist", "हैरान", "चौंक", "bada reveal", "धमाका")):
+        candidates = ["shocked", "hook_talking", "pointing"]
+    elif expr_l == "excited" or "FAN" in seg_u or "REACTION" in seg_u or "FEEDBACK" in seg_u:
+        candidates = ["excited", "idle_gesture", "talking_2"]
+    elif any(w in low for w in ("fact", "official", "date", "confirm", "release", "studio", "सच्चाई", "कन्फर्म")):
+        candidates = ["raising_finger", "pointing", "explaining_1"]
+    elif "DEEP" in seg_u or "ANALYSIS" in seg_u or "BREAKDOWN" in seg_u:
+        candidates = ["explaining_1", "explaining_2", "talking_2", "raising_finger", "talking_1"]
+    else:
+        candidates = ["talking_1", "talking_2", "explaining_1", "explaining_2", "pointing", "raising_finger"]
+
+    available = [c for c in candidates if c in clips]
+    if not available:
+        available = sorted(clips.keys())
+
+    # Rotate across available options so the exact same clip rarely repeats back-to-back
+    for offset in range(len(available)):
+        pick = available[(scene_idx + offset) % len(available)]
+        if pick != last_clip or len(available) == 1:
+            return pick
+    return available[0]
+
+
 def render_avatar_overlay(
     plan_path: Path = CURRENT_PLAN_PATH,
     timings_path: Path = SCENE_TIMINGS_PATH,
@@ -197,7 +294,7 @@ def render_avatar_overlay(
     output_mov: Path = AVATAR_OVERLAY_PATH,
     video_format: Optional[str] = None,
 ) -> Optional[Path]:
-    """Render original dynamic borderless transparent avatar overlay (O5gtxSQMiVU effects)."""
+    """Render dynamic borderless transparent avatar overlay using real WebM clips (PNG fallback)."""
     ensure_workspace()
     config = load_config()
     avatar_cfg = config.get("avatar", {})
@@ -217,18 +314,40 @@ def render_avatar_overlay(
         or config.get("aesthetic", {}).get("accent_primary", "#FF2E54")
     )
 
-    sprites_map = ensure_avatar_sprites(
-        AVATAR_DIR,
-        auto_create=bool(avatar_cfg.get("auto_create_placeholders", True)),
-    )
-    if "idle" not in sprites_map or "talking" not in sprites_map:
-        logger.warning("Missing avatar/idle.png or avatar/talking.png — skipping avatar overlay.")
-        return None
-
-    loaded_sprites: dict[str, Image.Image] = {
-        k: Image.open(p).convert("RGBA") for k, p in sprites_map.items()
-    }
+    real_clips = discover_avatar_clips(AVATAR_CLIPS_DIR)
+    use_video_clips = bool(real_clips)
+    loaded_sprites: dict[str, Image.Image] = {}
     sprite_cache: dict[tuple[str, int], Image.Image] = {}
+
+    if use_video_clips:
+        logger.info("Found %d real muted transparent avatar video clips in avatar/clips/: %s", len(real_clips), sorted(real_clips.keys()))
+    else:
+        sprites_map = ensure_avatar_sprites(AVATAR_DIR, auto_create=bool(avatar_cfg.get("auto_create_placeholders", True)))
+        if "idle" not in sprites_map or "talking" not in sprites_map:
+            logger.warning("Missing avatar/idle.png or avatar/talking.png — skipping avatar overlay.")
+            return None
+        loaded_sprites = {k: Image.open(p).convert("RGBA") for k, p in sprites_map.items()}
+
+    # Small LRU cache (max 2 decoded video clips in RAM at once -> low memory on GitHub runners!)
+    clip_frame_cache: dict[str, list[Image.Image]] = {}
+    clip_cache_order: list[str] = []
+
+    def _get_clip_frame(clip_key: str, frame_idx: int) -> Optional[Image.Image]:
+        if clip_key not in clip_frame_cache:
+            frames = _load_clip_frames_rgba(real_clips[clip_key], dec_w=544, dec_h=306, fps=fps)
+            if not frames:
+                return None
+            clip_frame_cache[clip_key] = frames
+            clip_cache_order.append(clip_key)
+            while len(clip_cache_order) > 2:
+                evict = clip_cache_order.pop(0)
+                clip_frame_cache.pop(evict, None)
+        frames = clip_frame_cache[clip_key]
+        # Smooth ping-pong loop so clip cuts never snap harshly
+        period = max(1, len(frames) * 2 - 2)
+        pos = frame_idx % period
+        idx = pos if pos < len(frames) else period - pos
+        return frames[max(0, min(len(frames) - 1, idx))]
 
     def _get_scaled_sprite(key: str, target_h: int) -> Image.Image:
         th = max(64, (target_h // 8) * 8)
@@ -278,19 +397,26 @@ def render_avatar_overlay(
         t_blink += rng.uniform(blink_min, blink_max)
 
     breath_hz = float(avatar_cfg.get("breath_speed_hz", 0.45))
-    breath_amp = float(avatar_cfg.get("breath_amplitude_px", 6))
-    talk_bounce = float(avatar_cfg.get("talk_bounce_px", 10))
+    breath_amp = float(avatar_cfg.get("breath_amplitude_px", 5 if use_video_clips else 6))
+    talk_bounce = float(avatar_cfg.get("talk_bounce_px", 5 if use_video_clips else 10))
     trans_dur = float(avatar_cfg.get("transition_duration_sec", 0.42))
 
-    # Build dynamic timeline preserving per-scene position, hide/appear, & anime transitions
+    # Build dynamic scene timeline with matched real-video clip per scene
     timeline: list[dict[str, Any]] = []
     prev_pos = "center"
-    for ts in timed_scenes:
+    last_clip = ""
+    for s_idx, ts in enumerate(timed_scenes, start=1):
         sid = int(ts["scene_id"])
         sc = scene_lookup.get(sid, {})
         pos = str(sc.get("avatar_position", "bottom_right")).lower()
         trans = str(sc.get("avatar_transition", "slide")).lower()
         expr = str(sc.get("avatar_expression", "talking")).lower()
+        seg_name = str(sc.get("segment", "UPDATE")).upper()
+        narration = str(sc.get("narration_hindi", ""))
+        chosen_clip = ""
+        if use_video_clips:
+            chosen_clip = _pick_clip_for_scene(real_clips, seg_name, expr, narration, s_idx, last_clip)
+            last_clip = chosen_clip
         timeline.append(
             {
                 "scene_id": sid,
@@ -300,6 +426,7 @@ def render_avatar_overlay(
                 "prev_position": prev_pos,
                 "transition": trans,
                 "expression": expr,
+                "clip_key": chosen_clip,
             }
         )
         prev_pos = pos
@@ -316,35 +443,29 @@ def render_avatar_overlay(
             "prev_position": "bottom_right",
             "transition": "fade",
             "expression": "talking",
+            "clip_key": next(iter(real_clips.keys()), ""),
         }
 
     ffmpeg = require_ffmpeg()
     output_mov.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        ffmpeg,
-        "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "rawvideo",
-        "-vcodec", "rawvideo",
-        "-pix_fmt", "rgba",
-        "-s", f"{canvas_w}x{canvas_h}",
-        "-r", str(fps),
-        "-i", "-",
-        "-c:v", "qtrle",
-        "-pix_fmt", "argb",
-        str(output_mov),
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgba",
+        "-s", f"{canvas_w}x{canvas_h}", "-r", str(fps), "-i", "-",
+        "-c:v", "qtrle", "-pix_fmt", "argb", str(output_mov),
     ]
+    mode_label = f"real video clips ({len(real_clips)})" if use_video_clips else "PNG sprites"
     logger.info(
-        "Rendering restored dynamic avatar overlay (O5gtxSQMiVU effects, NO box): %d frames @ %dx%d (%dfps) -> %s",
-        n_frames,
-        canvas_w,
-        canvas_h,
-        fps,
-        output_mov.name,
+        "Rendering borderless dynamic avatar overlay [%s, O5gtxSQMiVU effects]: %d frames @ %dx%d (%dfps) -> %s",
+        mode_label, n_frames, canvas_w, canvas_h, fps, output_mov.name,
     )
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdin is not None
-
     blank_bytes = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0)).tobytes()
+
+    # Keep a running video playback cursor so talking motion flows naturally with voice energy
+    clip_cursor = 0.0
+    idle_key = "idle_gesture" if "idle_gesture" in real_clips else ("idle_smile" if "idle_smile" in real_clips else "")
 
     try:
         for f_idx in range(n_frames):
@@ -368,9 +489,7 @@ def render_avatar_overlay(
 
             opacity = 1.0
             scale_mult = 1.0
-            cx = cx1
-            by = by1
-            target_ratio = ratio1
+            cx, by, target_ratio = cx1, by1, ratio1
             draw_speedline = False
             do_glitch = False
 
@@ -421,15 +540,30 @@ def render_avatar_overlay(
 
             amp = float(rms[f_idx]) if f_idx < len(rms) else 0.0
             speaking = bool(mouth_open_flags[f_idx])
-            if f_idx in blink_frames and "blinking" in loaded_sprites and not speaking:
-                sprite_key = "blinking"
-            elif expr in ("shocked", "excited") and expr in loaded_sprites:
-                sprite_key = "talking" if (speaking and f_idx % 6 < 3) else expr
-            else:
-                sprite_key = "talking" if speaking else "idle"
+            base_h = max(64, int(canvas_h * target_ratio * scale_mult))
 
-            base_h = int(canvas_h * target_ratio * scale_mult)
-            sprite = _get_scaled_sprite(sprite_key, base_h)
+            if use_video_clips:
+                # Advance clip cursor faster when voice energy is active, slow gently on pauses
+                clip_cursor += 1.15 if speaking else 0.45
+                active_key = seg.get("clip_key") or next(iter(real_clips.keys()))
+                # Switch to calm smile clip during long quiet gaps (unless it's the outro!)
+                if not speaking and amp < 0.06 and idle_key and active_key != "outro":
+                    active_key = idle_key
+                raw_fr = _get_clip_frame(active_key, int(clip_cursor))
+                if raw_fr is not None:
+                    th = max(64, (base_h // 8) * 8)
+                    tw = max(32, int(round(raw_fr.width * (th / float(raw_fr.height)))))
+                    sprite = raw_fr.resize((tw, th), Image.Resampling.LANCZOS)
+                else:
+                    sprite = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+            else:
+                if f_idx in blink_frames and "blinking" in loaded_sprites and not speaking:
+                    sprite_key = "blinking"
+                elif expr in ("shocked", "excited") and expr in loaded_sprites:
+                    sprite_key = "talking" if (speaking and f_idx % 6 < 3) else expr
+                else:
+                    sprite_key = "talking" if speaking else "idle"
+                sprite = _get_scaled_sprite(sprite_key, base_h)
 
             if do_glitch and t_prog < 1.0:
                 sprite = _apply_glitch_effect(sprite, t_prog, seed=f_idx)
@@ -453,7 +587,7 @@ def render_avatar_overlay(
 
         proc.stdin.close()
         stderr = proc.stderr.read() if proc.stderr else b""
-        rc = proc.wait(timeout=240)
+        rc = proc.wait(timeout=300)
         if rc != 0:
             raise RuntimeError(f"FFmpeg avatar overlay encode failed ({rc}): {stderr.decode('utf-8', 'replace')[-800:]}")
     except Exception:
