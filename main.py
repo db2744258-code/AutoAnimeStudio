@@ -185,9 +185,13 @@ def run_pipeline(
         avatar_overlay = render_avatar_overlay(video_format=fmt)
 
     if _should_run("thumbnail"):
-        logger.info("[8/10] Generating 1280x720 high-contrast thumbnail...")
-        thumb = generate_thumbnail()
-        results["thumbnail_path"] = str(thumb)
+        if fmt == "shorts":
+            logger.info("[8/10] Shorts format — skipping custom thumbnail generation.")
+            results["thumbnail_path"] = None
+        else:
+            logger.info("[8/10] Generating 1280x720 PRO documentary thumbnail...")
+            thumb = generate_thumbnail(video_format=fmt)
+            results["thumbnail_path"] = str(thumb) if thumb else None
 
     out_vid: Optional[Path] = None
     out_meta: Optional[Path] = None
