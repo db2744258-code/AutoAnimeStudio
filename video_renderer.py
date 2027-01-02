@@ -132,34 +132,40 @@ def _build_base_visual_track(
         old.unlink(missing_ok=True)
 
     segments: list[Path] = []
-    cut_idx = 0
-    still_idx = 0
     seg_counter = 0
     last_used_path: Optional[str] = None
+    usage_counts: dict[str, int] = {}
+
+    def _pick_least_used(candidates: list[dict[str, Any]]) -> Optional[Path]:
+        nonlocal last_used_path
+        valid = [Path(c["path"]) for c in candidates if c.get("path") and Path(c["path"]).exists()]
+        if not valid:
+            return None
+        # Prefer least-used files first so EVERY downloaded clip/photo gets shown before ANY repeat!
+        non_repeating = [p for p in valid if str(p) != last_used_path]
+        pool = non_repeating if non_repeating else valid
+        chosen = min(pool, key=lambda p: usage_counts.get(str(p), 0))
+        last_used_path = str(chosen)
+        usage_counts[str(chosen)] = usage_counts.get(str(chosen), 0) + 1
+        return chosen
 
     def _next_media(cue: str) -> Optional[Path]:
-        nonlocal cut_idx, still_idx, last_used_path
-        candidates: list[dict[str, Any]] = []
+        # Always prioritize unused downloaded video clips first, then unused unique photos
+        unused_cuts = [c for c in clip_cuts if c.get("path") and Path(c["path"]).exists() and usage_counts.get(str(Path(c["path"])), 0) == 0]
+        unused_stills = [s for s in still_zooms if s.get("path") and Path(s["path"]).exists() and usage_counts.get(str(Path(s["path"])), 0) == 0]
+        if cue == "CLIP_CUT" and unused_cuts:
+            return _pick_least_used(unused_cuts)
+        if unused_cuts and unused_stills:
+            return _pick_least_used(unused_cuts if seg_counter % 2 == 0 else unused_stills)
+        if unused_cuts:
+            return _pick_least_used(unused_cuts)
+        if unused_stills:
+            return _pick_least_used(unused_stills)
         if cue == "CLIP_CUT" and clip_cuts:
-            candidates = clip_cuts
-            start_i = cut_idx
-            cut_idx += 1
-        elif cue == "STILL_ZOOM" and still_zooms:
-            candidates = still_zooms
-            start_i = still_idx
-            still_idx += 1
-        else:
-            candidates = pool_all
-            start_i = cut_idx + still_idx
-            still_idx += 1
-
-        # Avoid repeating the exact same file back-to-back whenever alternatives exist
-        for offset in range(len(candidates)):
-            p = Path(candidates[(start_i + offset) % len(candidates)]["path"])
-            if p.exists() and (str(p) != last_used_path or len(candidates) == 1):
-                last_used_path = str(p)
-                return p
-        return None
+            return _pick_least_used(clip_cuts)
+        if cue == "STILL_ZOOM" and still_zooms:
+            return _pick_least_used(still_zooms)
+        return _pick_least_used(pool_all)
 
     for ts in timed_scenes:
         sid = int(ts["scene_id"])
@@ -202,6 +208,7 @@ def _build_base_visual_track(
             if first_slice and mapped_path:
                 src = mapped_path
                 last_used_path = str(src)
+                usage_counts[str(src)] = usage_counts.get(str(src), 0) + 1
             else:
                 src = _next_media(cue)
             first_slice = False
@@ -248,14 +255,28 @@ def _build_base_visual_track(
             seg_counter += 1
             remaining -= slice_dur
 
-    # Pro-level smooth xfade transitions between segments (fallback cleanly to concat copy)
+    # Pro-level smooth + pop-up xfade transitions between segments (fallback cleanly to concat copy)
     xfade_used = False
-    if 2 <= len(segments) <= 28:
+    if 2 <= len(segments) <= 36:
         try:
             xfade_dur = 0.28
             durs = [max(0.6, get_media_duration(s)) for s in segments]
             if all(d > xfade_dur * 2.2 for d in durs):
-                transitions = ("fade", "smoothleft", "smoothright", "wipeleft", "wiperight", "dissolve")
+                transitions = (
+                    "zoomin",
+                    "smoothleft",
+                    "circleopen",
+                    "slideup",
+                    "radial",
+                    "smoothright",
+                    "squeezeh",
+                    "dissolve",
+                    "wipeleft",
+                    "pixelize",
+                    "squeezev",
+                    "wiperight",
+                    "fade",
+                )
                 args: list[str] = []
                 for s in segments:
                     args.extend(["-i", str(s)])
