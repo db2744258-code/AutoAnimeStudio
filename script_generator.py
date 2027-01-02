@@ -371,7 +371,7 @@ Badges: {style.get("typography", {}).get("badge_labels", ["BREAKING UPDATE", "FA
 8. `chapter_badge` must accurately match the segment: HOOK -> "BREAKING UPDATE", short news blurbs -> "ANIME UPDATE" (NEVER "DEEP DIVE" in Shorts), fan reaction -> "FAN REACTION", outro/CTA -> "SUBSCRIBE" or "OUTRO".
 9. `thumbnail_concept`: EXACTLY 2-4 ultra-punchy uppercase English/Hinglish words (e.g., "IT'S FINALLY BACK!", "SEASON 3 CONFIRMED", "HUGE ANIME SHOCK").
 10. `title`: 60-70 char hook-driven SEO title front-loaded with main anime keyword (+ #Shorts for Shorts format).
-11. `voice_direction`: Rich Google AI Studio TTS acting cue for an authoritative, gripping Hindi anime news documentary anchor (pace, intensity, dramatic pause cues).
+11. `voice_direction`: Rich Google AI Studio TTS acting cue for an authentic young Indian male Hindi anime creator (natural conversational Hinglish, human warmth and excitement, subtle pauses and breaths, zero robotic AI tone, zero foreign accent).
 12. Never fabricate release dates or facts not present in the news item; if unconfirmed, clearly say "official confirmation ka wait hai".
 """
 
