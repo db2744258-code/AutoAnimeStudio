@@ -248,22 +248,70 @@ def _build_base_visual_track(
             seg_counter += 1
             remaining -= slice_dur
 
-    concat_txt = seg_dir / "concat.txt"
-    with concat_txt.open("w", encoding="utf-8") as f:
-        for seg in segments:
-            safe_p = str(seg.resolve()).replace("\\", "/").replace("'", r"'\''")
-            f.write(f"file '{safe_p}'\n")
+    # Pro-level smooth xfade transitions between segments (fallback cleanly to concat copy)
+    xfade_used = False
+    if 2 <= len(segments) <= 28:
+        try:
+            xfade_dur = 0.28
+            durs = [max(0.6, get_media_duration(s)) for s in segments]
+            if all(d > xfade_dur * 2.2 for d in durs):
+                transitions = ("fade", "smoothleft", "smoothright", "wipeleft", "wiperight", "dissolve")
+                args: list[str] = []
+                for s in segments:
+                    args.extend(["-i", str(s)])
+                fc_parts: list[str] = []
+                for i in range(len(segments)):
+                    pad_tail = xfade_dur if i < len(segments) - 1 else 0.0
+                    if pad_tail > 0:
+                        fc_parts.append(f"[{i}:v]tpad=stop_mode=clone:stop_duration={pad_tail:.2f},setpts=PTS-STARTPTS[p{i}]")
+                    else:
+                        fc_parts.append(f"[{i}:v]setpts=PTS-STARTPTS[p{i}]")
+                cur = "[p0]"
+                offset = durs[0]
+                for i in range(1, len(segments)):
+                    tr = transitions[(i - 1) % len(transitions)]
+                    nxt = f"[x{i}]" if i < len(segments) - 1 else "[vout]"
+                    fc_parts.append(
+                        f"{cur}[p{i}]xfade=transition={tr}:duration={xfade_dur:.2f}:offset={offset:.3f}{nxt}"
+                    )
+                    cur = nxt
+                    offset += durs[i]
+                run_ffmpeg(
+                    [
+                        *args,
+                        "-filter_complex", ";".join(fc_parts),
+                        "-map", "[vout]",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                        "-pix_fmt", "yuv420p",
+                        str(out_mp4),
+                    ],
+                    logger=logger,
+                    timeout=300,
+                )
+                xfade_used = out_mp4.exists() and out_mp4.stat().st_size > 10_000
+                if xfade_used:
+                    logger.info("Applied pro xfade transitions across %d visual segments.", len(segments))
+        except Exception as exc:
+            logger.warning("xfade transition fallback to clean concat: %s", exc)
+            xfade_used = False
 
-    run_ffmpeg(
-        [
-            "-f", "concat",
-            "-safe", "0",
-            "-i", str(concat_txt),
-            "-c", "copy",
-            str(out_mp4),
-        ],
-        logger=logger,
-    )
+    if not xfade_used:
+        concat_txt = seg_dir / "concat.txt"
+        with concat_txt.open("w", encoding="utf-8") as f:
+            for seg in segments:
+                safe_p = str(seg.resolve()).replace("\\", "/").replace("'", r"'\''")
+                f.write(f"file '{safe_p}'\n")
+
+        run_ffmpeg(
+            [
+                "-f", "concat",
+                "-safe", "0",
+                "-i", str(concat_txt),
+                "-c", "copy",
+                str(out_mp4),
+            ],
+            logger=logger,
+        )
     return out_mp4
 
 
