@@ -1,29 +1,22 @@
 """Module 7: avatar_animator.py
 
-Voice-synced talking-avatar engine with free AI cloud support + reliable AMD/CPU fallback:
-  1. Primary (FREE / NO CUDA REQUIRED):
-     Tries free Hugging Face Spaces via `gradio_client` (`vinthony/SadTalker`,
-     `KwaiVGI/LivePortrait`, `TMElyralab/MuseTalk`) to generate a real AI talking-avatar
-     video clip (lip-sync, blinking, natural head motion) from your base photo + Hindi TTS WAV.
-     Works cleanly on AMD GPUs (HP Victus 15) and CPU-only GitHub Actions runners.
-  2. Reliable Automatic Fallback:
-     If a free Space hits a queue, rate limit, or timeout, falls back cleanly to a
-     smooth animated zoom + breathing + amplitude lip-sync + natural blinking overlay.
-     - NEVER flips horizontally (consistent facing direction)
-     - NEVER pops in/out abruptly (uses smooth fade / slide transitions only)
-  3. Dual-Format Global Templates:
-     - Vertical Shorts (9:16): clean framed bubble in bottom corner above subtitles
-     - Horizontal Long-Form (16:9): clean right-side PiP / larger intro-outro side frame
+Restored original dynamic anime avatar engine (from O5gtxSQMiVU) with clean
+borderless transparent real-photo cutouts (NO dark gray box!) and Shorts
+bottom safe-zone clearance:
+  - Per-scene dynamic placement: `center`, `bottom_left`, `bottom_right`,
+    `left_half`, `right_half`, `hidden` (appears/disappears cleanly per scene!)
+  - Full anime-style eased transitions: `slide`, `fade`, `pop_zoom`, `glitch`,
+    `speedline_dash`, `none` (RGB chromatic split + speedline trails + back ease)
+  - Amplitude-based hysteresis lip-sync (`idle.png` <-> `talking.png`) +
+    optional expressions (`shocked.png`, `excited.png`, `blinking.png`)
+  - Subtle breathing float, energy-reactive talk bounce, and periodic natural blinks
 """
 
 from __future__ import annotations
 
 import math
 import random
-import shutil
 import subprocess
-import threading
-import wave
 from pathlib import Path
 from typing import Any, Optional
 
@@ -36,16 +29,13 @@ from utils import (
     CURRENT_PLAN_PATH,
     SCENE_TIMINGS_PATH,
     STYLE_CONFIG_PATH,
-    TEMP_ASSETS_DIR,
     VOICEOVER_PATH,
     ensure_workspace,
     get_logger,
-    get_media_duration,
     hex_to_rgb,
     load_config,
     load_json,
     require_ffmpeg,
-    run_ffmpeg,
 )
 
 logger = get_logger("avatar_animator")
@@ -54,6 +44,13 @@ logger = get_logger("avatar_animator")
 def _ease_in_out_cubic(t: float) -> float:
     t = max(0.0, min(1.0, t))
     return 4 * t * t * t if t < 0.5 else 1 - ((-2 * t + 2) ** 3) / 2
+
+
+def _ease_out_back(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    c1 = 1.70158
+    c3 = c1 + 1.0
+    return 1 + c3 * ((t - 1) ** 3) + c1 * ((t - 1) ** 2)
 
 
 def ensure_avatar_sprites(avatar_dir: Path = AVATAR_DIR, auto_create: bool = True) -> dict[str, Path]:
@@ -91,111 +88,10 @@ def _generate_minimal_fallback_sprites(avatar_dir: Path) -> None:
         im.save(p, "PNG")
 
 
-def try_generate_free_ai_talking_video(
-    base_photo: Path,
-    audio_wav: Path,
-    out_mp4: Path,
-    avatar_cfg: dict[str, Any],
-) -> Optional[Path]:
-    """Attempt free Hugging Face Space / Gradio API talking-avatar generation (no CUDA needed)."""
-    if not avatar_cfg.get("enable_ai_talking_video", True):
-        return None
-    if not base_photo.exists() or not audio_wav.exists():
-        return None
-    audio_dur = get_media_duration(audio_wav)
-    max_audio_sec = float(avatar_cfg.get("ai_max_audio_sec", 60))
-    if audio_dur > max_audio_sec:
-        logger.info(
-            "Audio duration %.1fs exceeds free AI Space cap %.1fs — using smooth breathing/lip-sync fallback.",
-            audio_dur,
-            max_audio_sec,
-        )
-        return None
-
-    try:
-        from gradio_client import Client, handle_file  # type: ignore
-    except Exception:
-        logger.info("gradio_client not installed — using smooth breathing/lip-sync fallback.")
-        return None
-
-    timeout_sec = int(avatar_cfg.get("ai_timeout_sec", 120))
-    spaces = avatar_cfg.get("hf_spaces") or [
-        {"name": "SadTalker", "space": "vinthony/SadTalker", "kind": "sadtalker"}
-    ]
-
-    for sp in spaces:
-        space_id = str(sp.get("space", "")).strip()
-        kind = str(sp.get("kind", "sadtalker")).lower()
-        if not space_id:
-            continue
-        logger.info("Trying free AI talking-avatar Space: %s (%s)...", space_id, kind)
-
-        def _call_space() -> Optional[str]:
-            cli = Client(space_id, verbose=False)
-            if kind == "sadtalker":
-                res = cli.predict(
-                    source_image=handle_file(str(base_photo)),
-                    driven_audio=handle_file(str(audio_wav)),
-                    preprocess="crop",
-                    still_mode=True,
-                    enhancer=False,
-                    batch_size=1,
-                    size_of_image=256,
-                    pose_style=0,
-                    api_name="/predict",
-                )
-            elif kind == "musetalk":
-                res = cli.predict(
-                    video_path=handle_file(str(base_photo)),
-                    audio_path=handle_file(str(audio_wav)),
-                    api_name="/inference",
-                )
-            else:
-                res = cli.predict(
-                    handle_file(str(base_photo)),
-                    handle_file(str(audio_wav)),
-                )
-            if isinstance(res, dict) and res.get("video"):
-                return str(res["video"])
-            if isinstance(res, (list, tuple)) and res:
-                first = res[0]
-                return str(first.get("video") if isinstance(first, dict) else first)
-            if isinstance(res, str):
-                return res
-            return None
-
-        result_holder: list[Optional[str]] = [None]
-        err_holder: list[Optional[BaseException]] = [None]
-
-        def _runner() -> None:
-            try:
-                result_holder[0] = _call_space()
-            except Exception as exc:
-                err_holder[0] = exc
-
-        th = threading.Thread(target=_runner, daemon=True)
-        th.start()
-        th.join(timeout=timeout_sec)
-        if th.is_alive():
-            logger.warning("Free Space %s timed out after %ds — trying next option.", space_id, timeout_sec)
-            continue
-        if err_holder[0] is not None:
-            logger.warning("Free Space %s unavailable/queued (%s) — trying next option.", space_id, err_holder[0])
-            continue
-        result_path_str = result_holder[0]
-
-        if result_path_str and Path(result_path_str).exists():
-            out_mp4.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(result_path_str, out_mp4)
-            logger.info("AI talking-avatar video generated via %s -> %s", space_id, out_mp4.name)
-            return out_mp4
-
-    logger.info("All free AI talking-avatar Spaces busy/unreachable — using reliable smooth fallback.")
-    return None
-
-
-def analyze_audio_amplitude(wav_path: Path, fps: int, smooth_frames: int = 4) -> np.ndarray:
+def analyze_audio_amplitude(wav_path: Path, fps: int, smooth_frames: int = 3) -> np.ndarray:
     """Compute normalized per-frame RMS amplitude envelope from voiceover.wav."""
+    import wave
+
     try:
         with wave.open(str(wav_path), "rb") as wf:
             sample_rate = wf.getframerate()
@@ -219,106 +115,79 @@ def analyze_audio_amplitude(wav_path: Path, fps: int, smooth_frames: int = 4) ->
         arr = np.array(seg.get_array_of_samples(), dtype=np.float32)
         samples = arr / max(1.0, float(1 << (8 * seg.sample_width - 1)))
 
-    spf = max(1, int(round(sample_rate / float(fps))))
-    n_frames = max(1, int(math.ceil(len(samples) / float(spf))))
-    padded = np.zeros(n_frames * spf, dtype=np.float32)
+    samples_per_frame = max(1, int(round(sample_rate / float(fps))))
+    n_frames = max(1, int(math.ceil(len(samples) / float(samples_per_frame))))
+    padded = np.zeros(n_frames * samples_per_frame, dtype=np.float32)
     padded[: len(samples)] = samples
-    rms = np.sqrt(np.mean(padded.reshape(n_frames, spf) ** 2, axis=1))
+    frames = padded.reshape(n_frames, samples_per_frame)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+
     ref = float(np.percentile(rms, 95)) if len(rms) > 5 else float(np.max(rms))
     if ref > 1e-5:
         rms = np.clip(rms / ref, 0.0, 1.5)
+
     k = max(1, smooth_frames)
     if k > 1 and len(rms) >= k:
         rms = np.convolve(rms, np.ones(k, dtype=np.float32) / float(k), mode="same")
     return rms
 
 
-def _target_geometry(
-    fmt_name: str,
-    segment: str,
-    canvas_w: int,
-    canvas_h: int,
-    fmt_cfg: dict[str, Any],
-) -> tuple[int, int, int]:
-    """Return consistent (center_x, bottom_y, target_height_px) inside YouTube safe zones."""
+def _target_geometry(position: str, canvas_w: int, canvas_h: int) -> tuple[int, int, float, bool]:
+    """Return (center_x, bottom_y, scale_height_ratio, visible) matching original O5gtxSQMiVU feel."""
     is_vertical = canvas_h > canvas_w
-    scale_ratio = float(fmt_cfg.get("avatar_scale_ratio", 0.22 if is_vertical else 0.36))
-    seg_u = (segment or "").upper()
-
-    if is_vertical:
-        # Clean bottom-LEFT position well clear of YouTube Shorts right-side Like/Comment/Share buttons!
-        target_h = int(canvas_h * min(0.22, max(0.16, scale_ratio)))
-        cx = int(canvas_w * 0.25)
-        by = int(canvas_h * 0.655)
-        return (cx, by, target_h)
-
-    # Horizontal 16:9 Long-Form: clean right-side transparent cutout host
-    if fmt_cfg.get("intro_outro_split_screen", True) and seg_u in ("HOOK", "INTRO", "OUTRO", "CTA", "SUBSCRIBE"):
-        target_h = int(canvas_h * 0.56)
-        cx = int(canvas_w * 0.80)
-        by = int(canvas_h * 0.88)
-    else:
-        target_h = int(canvas_h * min(0.42, max(0.30, scale_ratio)))
-        cx = int(canvas_w * 0.83)
-        by = int(canvas_h * 0.86)
-    return (cx, by, target_h)
+    # Keep Shorts avatar cleanly above the subtitle bar (y=0.715) while preserving dynamic placement!
+    if position == "hidden":
+        return (canvas_w // 2, canvas_h + 200, 0.30 if is_vertical else 0.62, False)
+    if position == "center":
+        return (canvas_w // 2, int(canvas_h * (0.655 if is_vertical else 0.86)), 0.28 if is_vertical else 0.66, True)
+    if position == "bottom_left":
+        return (int(canvas_w * (0.27 if is_vertical else 0.20)), int(canvas_h * (0.655 if is_vertical else 0.88)), 0.24 if is_vertical else 0.56, True)
+    if position == "bottom_right":
+        return (int(canvas_w * (0.68 if is_vertical else 0.80)), int(canvas_h * (0.655 if is_vertical else 0.88)), 0.24 if is_vertical else 0.56, True)
+    if position == "left_half":
+        return (int(canvas_w * (0.27 if is_vertical else 0.24)), int(canvas_h * (0.655 if is_vertical else 0.87)), 0.27 if is_vertical else 0.62, True)
+    if position == "right_half":
+        return (int(canvas_w * (0.68 if is_vertical else 0.76)), int(canvas_h * (0.655 if is_vertical else 0.87)), 0.27 if is_vertical else 0.62, True)
+    return (int(canvas_w * (0.27 if is_vertical else 0.80)), int(canvas_h * (0.655 if is_vertical else 0.88)), 0.24 if is_vertical else 0.56, True)
 
 
-def _make_framed_bubble(sprite: Image.Image, target_h: int, accent_rgb: tuple[int, int, int], is_vertical: bool) -> Image.Image:
-    """Return crisp borderless transparent cutout sprite (no dark boxy gray background, never flips!)."""
-    th = max(140, (target_h // 4) * 4)
-    ratio = th / float(max(1, sprite.height))
-    tw = max(120, int(round(sprite.width * ratio)))
-    max_w = int(th * 1.48)
-    if tw > max_w:
-        tw = max_w
-        th = max(100, int(round(sprite.height * (tw / float(max(1, sprite.width))))))
-    return sprite.resize((tw, th), Image.Resampling.LANCZOS)
+def _apply_glitch_effect(sprite: Image.Image, progress: float, seed: int) -> Image.Image:
+    """Apply brief RGB chromatic split & horizontal slice jitter during glitch transition."""
+    arr = np.array(sprite, dtype=np.uint8)
+    h, w, _ = arr.shape
+    intensity = max(0.0, 1.0 - progress)
+    shift = int(22 * intensity)
+    if shift <= 0 or shift >= w:
+        return sprite
+
+    out = arr.copy()
+    out[:, shift:, 0] = arr[:, : w - shift, 0]
+    out[:, : w - shift, 2] = arr[:, shift:, 2]
+
+    rng = random.Random(seed + int(progress * 100))
+    for _ in range(5):
+        y0 = rng.randint(0, max(0, h - 24))
+        sh = rng.randint(8, min(42, h - y0))
+        dx = rng.randint(-shift * 2, shift * 2)
+        out[y0 : y0 + sh] = np.roll(out[y0 : y0 + sh], dx, axis=1)
+    return Image.fromarray(out, mode="RGBA")
 
 
-def _wrap_ai_video_as_overlay(
-    ai_mp4: Path,
-    output_mov: Path,
-    canvas_w: int,
-    canvas_h: int,
-    fps: int,
-    total_dur: float,
-    fmt_name: str,
-    fmt_cfg: dict[str, Any],
+def _draw_speedline_trail(
+    canvas_draw: ImageDraw.ImageDraw,
+    cx: int,
+    by: int,
+    h: int,
+    progress: float,
     accent_rgb: tuple[int, int, int],
-) -> Path:
-    """Place free AI talking-head MP4 into the exact Shorts bubble / Long-Form side-panel transparent overlay."""
-    is_vertical = canvas_h > canvas_w
-    cx, by, target_h = _target_geometry(fmt_name, "UPDATE", canvas_w, canvas_h, fmt_cfg)
-    vid_w = int(target_h * 1.25)
-    vid_w -= vid_w % 2
-    vid_h = target_h - (target_h % 2)
-    x = max(20, min(canvas_w - vid_w - 20, cx - vid_w // 2))
-    y = max(20, min(canvas_h - vid_h - 20, by - vid_h))
-
-    border_hex = f"0x{accent_rgb[0]:02X}{accent_rgb[1]:02X}{accent_rgb[2]:02X}@0.95"
-    fc = (
-        f"color=c=black@0.0:s={canvas_w}x{canvas_h}:r={fps}:d={total_dur:.3f},format=rgba[bg];"
-        f"[0:v]scale={vid_w}:{vid_h}:force_original_aspect_ratio=increase,crop={vid_w}:{vid_h},"
-        f"pad=iw+8:ih+8:4:4:color={border_hex},fps={fps},format=rgba,"
-        f"fade=t=in:st=0:d=0.45:alpha=1,fade=t=out:st={max(0.5, total_dur - 0.5):.3f}:d=0.45:alpha=1[fg];"
-        f"[bg][fg]overlay=x={x}:y={y}:shortest=1,format=argb[vout]"
-    )
-    run_ffmpeg(
-        [
-            "-stream_loop", "-1",
-            "-i", str(ai_mp4),
-            "-filter_complex", fc,
-            "-map", "[vout]",
-            "-t", f"{total_dur:.3f}",
-            "-c:v", "qtrle",
-            "-pix_fmt", "argb",
-            str(output_mov),
-        ],
-        logger=logger,
-        timeout=240,
-    )
-    return output_mov
+) -> None:
+    alpha = int(180 * max(0.0, 1.0 - progress))
+    if alpha < 12:
+        return
+    for i in range(6):
+        yy = int(by - h * (0.18 + i * 0.12))
+        span = int(190 * (1.0 - progress) + 60)
+        canvas_draw.line([(cx - span, yy), (cx + span * 0.4, yy)], fill=(*accent_rgb, alpha), width=6 - (i % 3))
 
 
 def render_avatar_overlay(
@@ -328,7 +197,7 @@ def render_avatar_overlay(
     output_mov: Path = AVATAR_OVERLAY_PATH,
     video_format: Optional[str] = None,
 ) -> Optional[Path]:
-    """Render consistent, smooth talking-avatar overlay (free AI Space video -> breathing/lip-sync fallback)."""
+    """Render original dynamic borderless transparent avatar overlay (O5gtxSQMiVU effects)."""
     ensure_workspace()
     config = load_config()
     avatar_cfg = config.get("avatar", {})
@@ -341,7 +210,6 @@ def render_avatar_overlay(
     canvas_w = int(fmt_cfg["width"])
     canvas_h = int(fmt_cfg["height"])
     fps = int(fmt_cfg.get("fps", 30))
-    is_vertical = canvas_h > canvas_w
 
     style = load_json(STYLE_CONFIG_PATH, default={})
     accent_rgb = hex_to_rgb(
@@ -349,50 +217,45 @@ def render_avatar_overlay(
         or config.get("aesthetic", {}).get("accent_primary", "#FF2E54")
     )
 
-    plan = load_json(plan_path)
-    timings = load_json(timings_path)
-    total_dur = float(timings.get("total_duration_sec", 0.0))
-
-    # 1. Try FREE Hugging Face Space talking-avatar video first (no CUDA required)
-    base_photo = Path(avatar_cfg.get("base_photo", str(AVATAR_DIR / "talking.png")))
-    if not base_photo.is_absolute():
-        base_photo = Path(__file__).resolve().parent / base_photo
-    ai_mp4 = TEMP_ASSETS_DIR / "ai_talking_avatar.mp4"
-    ai_result = try_generate_free_ai_talking_video(base_photo, voiceover_path, ai_mp4, avatar_cfg)
-    if ai_result and ai_result.exists():
-        try:
-            _wrap_ai_video_as_overlay(
-                ai_result, output_mov, canvas_w, canvas_h, fps, total_dur, fmt_name, fmt_cfg, accent_rgb
-            )
-            logger.info("AI talking-avatar overlay ready: %s", output_mov.name)
-            return output_mov
-        except Exception as exc:
-            logger.warning("Failed wrapping AI avatar video (%s) — falling back to smooth sprite animation.", exc)
-
-    # 2. Reliable smooth animated fallback (NO horizontal flip, NO abrupt pop-in/out, NO glitch jitter)
-    sprites_map = ensure_avatar_sprites(AVATAR_DIR, auto_create=bool(avatar_cfg.get("auto_create_placeholders", True)))
+    sprites_map = ensure_avatar_sprites(
+        AVATAR_DIR,
+        auto_create=bool(avatar_cfg.get("auto_create_placeholders", True)),
+    )
     if "idle" not in sprites_map or "talking" not in sprites_map:
+        logger.warning("Missing avatar/idle.png or avatar/talking.png — skipping avatar overlay.")
         return None
 
-    loaded_sprites: dict[str, Image.Image] = {k: Image.open(p).convert("RGBA") for k, p in sprites_map.items()}
-    bubble_cache: dict[tuple[str, int], Image.Image] = {}
+    loaded_sprites: dict[str, Image.Image] = {
+        k: Image.open(p).convert("RGBA") for k, p in sprites_map.items()
+    }
+    sprite_cache: dict[tuple[str, int], Image.Image] = {}
 
-    def _get_bubble(key: str, target_h: int) -> Image.Image:
-        th = max(120, (target_h // 8) * 8)
+    def _get_scaled_sprite(key: str, target_h: int) -> Image.Image:
+        th = max(64, (target_h // 8) * 8)
         ck = (key, th)
-        if ck not in bubble_cache:
+        if ck not in sprite_cache:
             base = loaded_sprites.get(key) or loaded_sprites["idle"]
-            bubble_cache[ck] = _make_framed_bubble(base, th, accent_rgb, is_vertical)
-        return bubble_cache[ck]
+            ratio = th / float(base.height)
+            tw = max(32, int(round(base.width * ratio)))
+            sprite_cache[ck] = base.resize((tw, th), Image.Resampling.LANCZOS)
+        return sprite_cache[ck]
 
+    plan = load_json(plan_path)
+    timings = load_json(timings_path)
     scene_lookup = {int(s["scene_id"]): s for s in plan.get("scenes", [])}
     timed_scenes = timings.get("scenes") or []
-    rms = analyze_audio_amplitude(voiceover_path, fps=fps, smooth_frames=int(avatar_cfg.get("mouth_smooth_frames", 4)))
-    n_frames = max(1, int(round(total_dur * fps)))
+    total_dur = float(timings.get("total_duration_sec", 0.0))
 
-    open_thresh = float(avatar_cfg.get("mouth_open_threshold", 0.045)) * 2.1
-    close_thresh = open_thresh * 0.60
-    mouth_open = np.zeros(n_frames, dtype=bool)
+    rms = analyze_audio_amplitude(
+        voiceover_path,
+        fps=fps,
+        smooth_frames=int(avatar_cfg.get("mouth_smooth_frames", 3)),
+    )
+    n_frames = max(len(rms), int(round(total_dur * fps)))
+
+    open_thresh = float(avatar_cfg.get("mouth_open_threshold", 0.045)) * 2.2
+    close_thresh = open_thresh * 0.62
+    mouth_open_flags = np.zeros(n_frames, dtype=bool)
     is_open = False
     for i in range(n_frames):
         amp = float(rms[i]) if i < len(rms) else 0.0
@@ -400,88 +263,192 @@ def render_avatar_overlay(
             is_open = True
         elif is_open and amp <= close_thresh:
             is_open = False
-        mouth_open[i] = is_open
+        mouth_open_flags[i] = is_open
 
-    rng = random.Random(2027)
+    rng = random.Random(2026)
     blink_min = float(avatar_cfg.get("blink_interval_min_sec", 2.8))
     blink_max = float(avatar_cfg.get("blink_interval_max_sec", 4.8))
-    blink_len = max(2, int(round(float(avatar_cfg.get("blink_duration_sec", 0.14)) * fps)))
+    blink_len_frames = max(2, int(round(float(avatar_cfg.get("blink_duration_sec", 0.14)) * fps)))
     blink_frames: set[int] = set()
-    tb = rng.uniform(blink_min, blink_max)
-    while tb < total_dur:
-        bf = int(round(tb * fps))
-        for k in range(blink_len):
+    t_blink = rng.uniform(blink_min, blink_max)
+    while t_blink < total_dur:
+        bf = int(round(t_blink * fps))
+        for k in range(blink_len_frames):
             blink_frames.add(bf + k)
-        tb += rng.uniform(blink_min, blink_max)
+        t_blink += rng.uniform(blink_min, blink_max)
 
-    breath_hz = float(avatar_cfg.get("breath_speed_hz", 0.38))
-    breath_amp = float(avatar_cfg.get("breath_amplitude_px", 5))
-    zoom_amp = float(avatar_cfg.get("zoom_amplitude_ratio", 0.025))
-    talk_bounce = float(avatar_cfg.get("talk_bounce_px", 4))
-    fade_dur = float(avatar_cfg.get("transition_duration_sec", 0.48))
+    breath_hz = float(avatar_cfg.get("breath_speed_hz", 0.45))
+    breath_amp = float(avatar_cfg.get("breath_amplitude_px", 6))
+    talk_bounce = float(avatar_cfg.get("talk_bounce_px", 10))
+    trans_dur = float(avatar_cfg.get("transition_duration_sec", 0.42))
 
-    def _active_segment(sec: float) -> str:
-        for ts in timed_scenes:
-            if float(ts["start"]) <= sec <= float(ts["end"]):
-                sc = scene_lookup.get(int(ts["scene_id"]), {})
-                return str(sc.get("segment", "UPDATE")).upper()
-        return "UPDATE"
+    # Build dynamic timeline preserving per-scene position, hide/appear, & anime transitions
+    timeline: list[dict[str, Any]] = []
+    prev_pos = "center"
+    for ts in timed_scenes:
+        sid = int(ts["scene_id"])
+        sc = scene_lookup.get(sid, {})
+        pos = str(sc.get("avatar_position", "bottom_right")).lower()
+        trans = str(sc.get("avatar_transition", "slide")).lower()
+        expr = str(sc.get("avatar_expression", "talking")).lower()
+        timeline.append(
+            {
+                "scene_id": sid,
+                "start": float(ts["start"]),
+                "end": float(ts["end"]),
+                "position": pos,
+                "prev_position": prev_pos,
+                "transition": trans,
+                "expression": expr,
+            }
+        )
+        prev_pos = pos
+
+    def _active_segment(sec: float) -> dict[str, Any]:
+        for seg in timeline:
+            if seg["start"] <= sec <= seg["end"]:
+                return seg
+        return timeline[-1] if timeline else {
+            "scene_id": 1,
+            "start": 0.0,
+            "end": total_dur,
+            "position": "bottom_right",
+            "prev_position": "bottom_right",
+            "transition": "fade",
+            "expression": "talking",
+        }
 
     ffmpeg = require_ffmpeg()
     output_mov.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgba",
-        "-s", f"{canvas_w}x{canvas_h}", "-r", str(fps), "-i", "-",
-        "-c:v", "qtrle", "-pix_fmt", "argb", str(output_mov),
+        ffmpeg,
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo",
+        "-vcodec", "rawvideo",
+        "-pix_fmt", "rgba",
+        "-s", f"{canvas_w}x{canvas_h}",
+        "-r", str(fps),
+        "-i", "-",
+        "-c:v", "qtrle",
+        "-pix_fmt", "argb",
+        str(output_mov),
     ]
-    logger.info("Rendering smooth talking-avatar fallback (%d frames @ %dx%d, NO flip) -> %s", n_frames, canvas_w, canvas_h, output_mov.name)
+    logger.info(
+        "Rendering restored dynamic avatar overlay (O5gtxSQMiVU effects, NO box): %d frames @ %dx%d (%dfps) -> %s",
+        n_frames,
+        canvas_w,
+        canvas_h,
+        fps,
+        output_mov.name,
+    )
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdin is not None
+
+    blank_bytes = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0)).tobytes()
 
     try:
         for f_idx in range(n_frames):
             sec = f_idx / float(fps)
-            seg_name = _active_segment(sec)
-            cx, by, target_h = _target_geometry(fmt_name, seg_name, canvas_w, canvas_h, fmt_cfg)
+            seg = _active_segment(sec)
+            pos = seg["position"]
+            prev_p = seg["prev_position"]
+            trans = seg["transition"]
+            expr = seg["expression"]
+            local_t = sec - seg["start"]
 
-            # Smooth global fade-in / fade-out (never pops in/out abruptly mid-video!)
-            if sec < fade_dur:
-                opacity = _ease_in_out_cubic(sec / max(0.05, fade_dur))
-                slide_dx = int((1.0 - opacity) * 48)
-            elif total_dur - sec < fade_dur:
-                opacity = _ease_in_out_cubic((total_dur - sec) / max(0.05, fade_dur))
-                slide_dx = int((1.0 - opacity) * 48)
-            else:
-                opacity = 1.0
-                slide_dx = 0
+            t_prog = 1.0 if trans == "none" or trans_dur <= 0 else min(1.0, max(0.0, local_t / trans_dur))
+            eased = _ease_in_out_cubic(t_prog)
+
+            cx1, by1, ratio1, vis1 = _target_geometry(pos, canvas_w, canvas_h)
+            cx0, by0, ratio0, vis0 = _target_geometry(prev_p, canvas_w, canvas_h)
+
+            if not vis1 and (not vis0 or t_prog >= 1.0):
+                proc.stdin.write(blank_bytes)
+                continue
+
+            opacity = 1.0
+            scale_mult = 1.0
+            cx = cx1
+            by = by1
+            target_ratio = ratio1
+            draw_speedline = False
+            do_glitch = False
+
+            if t_prog < 1.0:
+                if trans == "slide":
+                    if not vis1 and vis0:
+                        cx = int(cx0 + (canvas_w * 0.5 - cx0) * eased)
+                        by = int(by0 + (canvas_h + 400 - by0) * eased)
+                        target_ratio = ratio0
+                        opacity = 1.0 - eased
+                    else:
+                        if not vis0:
+                            start_x = -240 if cx1 < canvas_w // 2 else canvas_w + 240
+                            cx = int(start_x + (cx1 - start_x) * eased)
+                        else:
+                            cx = int(cx0 + (cx1 - cx0) * eased)
+                            by = int(by0 + (by1 - by0) * eased)
+                            target_ratio = ratio0 + (ratio1 - ratio0) * eased
+                elif trans == "fade":
+                    opacity = (1.0 - eased) if (not vis1 and vis0) else eased
+                    if not vis1 and vis0:
+                        cx, by, target_ratio = cx0, by0, ratio0
+                elif trans == "pop_zoom":
+                    if not vis1 and vis0:
+                        scale_mult = max(0.05, 1.0 - eased)
+                        opacity = 1.0 - eased
+                        cx, by, target_ratio = cx0, by0, ratio0
+                    else:
+                        scale_mult = max(0.15, _ease_out_back(t_prog))
+                        opacity = min(1.0, t_prog * 2.2)
+                elif trans == "glitch":
+                    do_glitch = True
+                    if not vis1 and vis0:
+                        cx, by, target_ratio = cx0, by0, ratio0
+                        opacity = 1.0 - eased
+                    else:
+                        opacity = min(1.0, 0.35 + t_prog * 0.85)
+                elif trans == "speedline_dash":
+                    draw_speedline = True
+                    if not vis1 and vis0:
+                        cx = int(cx0 + (canvas_w + 480 - cx0) * eased)
+                        opacity = 1.0 - eased * 0.8
+                        by, target_ratio = by0, ratio0
+                    else:
+                        start_x = -380 if cx1 <= canvas_w // 2 else canvas_w + 380
+                        cx = int(start_x + (cx1 - start_x) * eased)
+                        opacity = min(1.0, 0.4 + t_prog * 0.8)
 
             amp = float(rms[f_idx]) if f_idx < len(rms) else 0.0
-            speaking = bool(mouth_open[f_idx])
+            speaking = bool(mouth_open_flags[f_idx])
             if f_idx in blink_frames and "blinking" in loaded_sprites and not speaking:
-                key = "blinking"
+                sprite_key = "blinking"
+            elif expr in ("shocked", "excited") and expr in loaded_sprites:
+                sprite_key = "talking" if (speaking and f_idx % 6 < 3) else expr
             else:
-                key = "talking" if speaking else "idle"
+                sprite_key = "talking" if speaking else "idle"
 
-            # Subtle gentle breathing zoom (consistent facing direction — NEVER flipped!)
-            zoom = 1.0 + math.sin(2.0 * math.pi * breath_hz * sec) * zoom_amp
-            base_card = _get_bubble(key, int(round(target_h * zoom)))
+            base_h = int(canvas_h * target_ratio * scale_mult)
+            sprite = _get_scaled_sprite(sprite_key, base_h)
+
+            if do_glitch and t_prog < 1.0:
+                sprite = _apply_glitch_effect(sprite, t_prog, seed=f_idx)
+
             if opacity < 0.99:
-                a_ch = base_card.getchannel("A").point(lambda px: int(px * max(0.0, opacity)))
-                card = base_card.copy()
-                card.putalpha(a_ch)
-            else:
-                card = base_card
+                alpha_ch = sprite.getchannel("A").point(lambda px: int(px * max(0.0, opacity)))
+                sprite = sprite.copy()
+                sprite.putalpha(alpha_ch)
 
             breath_dy = math.sin(2.0 * math.pi * breath_hz * sec) * breath_amp
             talk_dy = -abs(amp) * talk_bounce if speaking else 0.0
-            px = int(cx - card.width // 2 + slide_dx)
-            py = int(by - card.height + breath_dy + talk_dy)
-            px = max(12, min(canvas_w - card.width - 12, px))
-            py = max(12, min(canvas_h - card.height - 12, py))
+            px = int(cx - sprite.width // 2)
+            py = int(by - sprite.height + breath_dy + talk_dy)
 
             frame = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-            frame.alpha_composite(card, dest=(px, py))
+            if draw_speedline:
+                d = ImageDraw.Draw(frame)
+                _draw_speedline_trail(d, cx, by, sprite.height, t_prog, accent_rgb)
+            frame.alpha_composite(sprite, dest=(max(-sprite.width, px), max(-sprite.height, py)))
             proc.stdin.write(frame.tobytes())
 
         proc.stdin.close()
@@ -493,7 +460,7 @@ def render_avatar_overlay(
         proc.kill()
         raise
 
-    logger.info("Smooth avatar overlay ready: %s (%.2f MB)", output_mov.name, output_mov.stat().st_size / (1024 * 1024))
+    logger.info("Avatar overlay ready: %s (%.2f MB)", output_mov.name, output_mov.stat().st_size / (1024 * 1024))
     return output_mov
 
 
