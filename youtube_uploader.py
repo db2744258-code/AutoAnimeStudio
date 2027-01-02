@@ -229,19 +229,22 @@ def upload_video(
     video_id = str(response.get("id", ""))
     logger.info("Upload complete! Video ID: %s -> https://youtu.be/%s", video_id, video_id)
 
-    # Upload custom thumbnail (<2MB JPEG)
+    # Upload custom thumbnail (<2MB JPEG) ONLY for Long-Form / Documentary (skip for Shorts!)
     thumb_uploaded = False
-    if thumb_path.exists() and thumb_path.stat().st_size <= 2 * 1024 * 1024:
+    is_short_vid = str(meta.get("video_format", "")).lower() == "shorts"
+    if is_short_vid:
+        logger.info("Shorts format (%s) — skipping custom thumbnail upload.", video_id)
+    elif thumb_path.exists() and thumb_path.stat().st_size <= 2 * 1024 * 1024:
         try:
             youtube.thumbnails().set(
                 videoId=video_id,
                 media_body=MediaFileUpload(str(thumb_path), mimetype="image/jpeg"),
             ).execute()
             thumb_uploaded = True
-            logger.info("Custom thumbnail uploaded for %s.", video_id)
+            logger.info("Custom documentary thumbnail uploaded for %s.", video_id)
         except Exception as exc:
             logger.warning(
-                "Thumbnail upload failed for %s (%s). Note: Shorts or unverified channels may ignore custom thumbnails.",
+                "Thumbnail upload failed for %s (%s). Note: unverified channels may ignore custom thumbnails.",
                 video_id,
                 exc,
             )
