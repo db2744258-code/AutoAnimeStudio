@@ -23,6 +23,12 @@
       "url": "https://www.animenewsnetwork.com/interest/2027-01-01/happy-new-year-from-around-the-anime-world-counting-sheep-part-ii/.245372",
       "covered_at": "2027-01-01T10:35:09.917108+00:00",
       "video_id": "jc3JjVvWX90"
+    },
+    {
+      "title": "Winter 2027 Simulcast List",
+      "url": "https://myanimelist.net/news/75123022?_location=rss",
+      "covered_at": "2027-01-02T06:07:50.843265+00:00",
+      "video_id": "l45_alip1p8"
     }
   ],
   "uploads": [
@@ -65,6 +71,16 @@
       "uploaded_at": "2027-01-01T10:35:09.917108+00:00",
       "local_date": "2027-01-01",
       "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20270101_160509_anime_new_year_2027_special_lucky_star_20th_anni"
+    },
+    {
+      "video_id": "l45_alip1p8",
+      "youtube_url": "https://youtu.be/l45_alip1p8",
+      "title": "Winter 2027 Simulcast List: Winter 2027 Anime Simulcast List: Season 2 Sequels & India Status",
+      "format": "documentary",
+      "privacy_status": "public",
+      "uploaded_at": "2027-01-02T06:07:50.843265+00:00",
+      "local_date": "2027-01-02",
+      "archive_dir": "/home/runner/work/AutoAnimeStudio/AutoAnimeStudio/uploaded_videos/20270102_113750_winter_2027_simulcast_list_winter_2027_anime_sim"
     }
   ]
 }
