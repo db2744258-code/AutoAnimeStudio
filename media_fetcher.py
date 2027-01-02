@@ -707,7 +707,9 @@ def fetch_web_promo_clip_ytdlp(
     targets = []
     if direct_url:
         targets.append((direct_url, "Source: Official Trailer"))
-    targets.append((f"ytsearch3:{query} official trailer PV", "Source: Promotional Clip"))
+#     targets.append((f"ytsearch3:{query} official trailer PV", "Source: Promotional Clip"))  # simplified below
+  targets.append((f"ytsearch5:{query}", "Source: Promotional Clip"))
+targets.append((f"ytsearch3:{query} trailer", "Source: Promotional Clip"))
 
     out_tmpl = str(out_raw_mp4.with_suffix(".%(ext)s"))
     cookie_file = Path(__file__).resolve().parent / "youtube_cookies.txt"
@@ -720,10 +722,10 @@ def fetch_web_promo_clip_ytdlp(
             str(Path(__import__("sys").executable)),
             "-m", "yt_dlp",
             "--no-playlist",
-            "--no-warnings",
-            *cookie_args,
+            "--no-warnings", "--match-filter", "duration > 3 & duration < 900", *cookie_args,
+#             *cookie_args,
             "--extractor-args", "youtube:player_client=android,web",
-            "--match-filter", "duration > 10 & duration < 300",
+#             "--match-filter", "duration > 10 & duration < 300",
             "--max-downloads", "1",
             "-f", "bv*[height<=720][ext=mp4]/b[height<=720][ext=mp4]/best[ext=mp4]",
             "-o", out_tmpl,
@@ -735,8 +737,11 @@ def fetch_web_promo_clip_ytdlp(
             for c in candidates:
                 if c.suffix.lower() in VIDEO_EXTS and c.stat().st_size > 20_000:
                     return c, label
-            err_tail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()[-240:]
-            logger.warning("yt-dlp returned no clip for '%s' (%s): %s", query, target[:48], err_tail or "empty")
+            stderr_tail = (proc.stderr or "").strip()[-500:]; stdout_tail = (proc.stdout or "").strip()[-300:]
+          logger.warning("yt-dlp returned no clip (rc=%s) for '%s' (%s) | stderr=%s | stdout=%s", proc.returncode, query, target[:64], stderr_tail, stdout_tail)
+#           erstdout_tail = (proc.stdout or "").strip()[-300:]
+#       r_tail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()[-240:]
+            # logger.warning("yt-dlp returned no clip for '%s' (%s): %s", query, target[:48], err_tail or "empty")
         except subprocess.TimeoutExpired:
             logger.warning("yt-dlp timed out (%ds) for '%s' (%s)", timeout_sec, query, target[:48])
         except Exception as exc:
