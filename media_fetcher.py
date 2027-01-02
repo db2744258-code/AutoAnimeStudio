@@ -192,6 +192,37 @@ def create_documentary_backdrop(
     return out_path
 
 
+def _detect_focal_center(image_path: Path) -> tuple[float, float]:
+    """Use OpenCV (Haar face/edge saliency fallback) to keep characters centered during Ken Burns zoom."""
+    try:
+        import cv2  # type: ignore
+        import numpy as np
+
+        img = cv2.imread(str(image_path))
+        if img is None:
+            return (0.5, 0.45)
+        h, w = img.shape[:2]
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        # 1. Try frontal face detection first
+        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        clf = cv2.CascadeClassifier(cascade_path)
+        faces = clf.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(40, 40))
+        if len(faces) > 0:
+            x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3])
+            return (max(0.2, min(0.8, (x + fw / 2.0) / float(w))), max(0.2, min(0.75, (y + fh / 2.0) / float(h))))
+        # 2. Fallback: edge-density saliency center (keeps main anime subject framed)
+        edges = cv2.Canny(gray, 80, 180).astype(np.float32)
+        total = float(edges.sum())
+        if total > 100.0:
+            ys, xs = np.mgrid[0:h, 0:w]
+            cx = float((edges * xs).sum() / total) / float(w)
+            cy = float((edges * ys).sum() / total) / float(h)
+            return (max(0.25, min(0.75, cx)), max(0.25, min(0.70, cy)))
+    except Exception:
+        pass
+    return (0.5, 0.45)
+
+
 def _credit_drawtext_filter(width: int, height: int, credit_text: str) -> str:
     font_path = find_display_font()
     if not (font_path and credit_text):
@@ -262,7 +293,8 @@ def _transform_image_to_clip(
     fg_y_expr = "H*0.15+(H*0.48-h)/2" if is_vert else "(H-h)/2-H*0.04"
     total_frames = max(15, int(round(duration_sec * fps)))
     zoom_in = (direction_idx % 2 == 0)
-    # Use d=total_frames on a single input frame so `on` advances cleanly (smooth real Ken Burns!)
+    fx, fy = _detect_focal_center(image_path)
+    # Use d=total_frames on a single input frame so `on` advances cleanly (OpenCV focal-point Ken Burns!)
     step = 0.08 / float(max(1, total_frames))
     if zoom_in:
         z_expr = f"min(1.0+{step:.6f}*on,1.08)"
@@ -275,7 +307,7 @@ def _transform_image_to_clip(
         f"crop={width}:{height},gblur=sigma={blur_sigma},eq=brightness={bg_darken:.2f}:saturation=0.85,"
         f"fps={fps},loop={total_frames}:1:0,setpts=N/({fps}*TB)[bg];"
         f"[fg_in]scale={fit_w * 2}:{fit_h * 2},"
-        f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s={fit_w}x{fit_h}:fps={fps},"
+        f"zoompan=z='{z_expr}':x='max(0,min(iw-iw/zoom,iw*{fx:.3f}-(iw/zoom/2)))':y='max(0,min(ih-ih/zoom,ih*{fy:.3f}-(ih/zoom/2)))':d={total_frames}:s={fit_w}x{fit_h}:fps={fps},"
         f"pad=iw+6:ih+6:3:3:color={border_col}[fg];"
         f"[bg][fg]overlay=x=(W-w)/2:y={fg_y_expr}:shortest=1,"
         f"eq=contrast=1.04:saturation=1.06"
