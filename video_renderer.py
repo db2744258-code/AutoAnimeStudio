@@ -109,6 +109,95 @@ def generate_ambient_bgm(out_wav: Path, duration_sec: float, sample_rate: int = 
     return out_wav
 
 
+_VIGNETTE_CACHE: dict[tuple[int, int], Image.Image] = {}
+
+
+def _get_vignette_layer(width: int, height: int) -> Image.Image:
+    """Cached soft radial neo-noir cinema vignette (Flint_studio_07 / Vox documentary look)."""
+    key = (width, height)
+    if key in _VIGNETTE_CACHE:
+        return _VIGNETTE_CACHE[key]
+    yy, xx = np.ogrid[:height, :width]
+    nx = (xx - width * 0.5) / (width * 0.5)
+    ny = (yy - height * 0.5) / (height * 0.5)
+    dist = np.sqrt(nx * nx + ny * ny)
+    alpha = np.clip((dist - 0.52) / 0.85, 0.0, 1.0) ** 1.55
+    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    rgba[..., 0] = 6
+    rgba[..., 1] = 8
+    rgba[..., 2] = 14
+    rgba[..., 3] = (alpha * 155.0).astype(np.uint8)
+    im = Image.fromarray(rgba, mode="RGBA")
+    _VIGNETTE_CACHE[key] = im
+    return im
+
+
+def _build_2x2_anime_collage(
+    still_paths: list[Path],
+    width: int,
+    height: int,
+    fps: int,
+    dur_sec: float,
+    out_mp4: Path,
+    accent_rgb: tuple[int, int, int] = (200, 16, 46),
+) -> Optional[Path]:
+    """Create a sleek 2x2 4-panel anime documentary collage clip (inspired by 4-panel showreel!)."""
+    unique = [p for p in still_paths if p.exists() and not p.name.startswith("backdrop_still_")]
+    if len(unique) < 4:
+        return None
+    canvas = Image.new("RGB", (width, height), (10, 12, 18))
+    gap = 10
+    cw = (width - gap * 3) // 2
+    ch = (height - gap * 3) // 2
+    coords = [
+        (gap, gap),
+        (gap * 2 + cw, gap),
+        (gap, gap * 2 + ch),
+        (gap * 2 + cw, gap * 2 + ch),
+    ]
+    from PIL import ImageEnhance
+    for p, (ox, oy) in zip(unique[:4], coords):
+        im = Image.open(p).convert("RGB")
+        sw, sh = im.size
+        sc = max(cw / float(sw), ch / float(sh))
+        nw, nh = int(round(sw * sc)), int(round(sh * sc))
+        rz = im.resize((nw, nh), Image.Resampling.LANCZOS)
+        left = (nw - cw) // 2
+        top = int((nh - ch) * 0.25)
+        tile = rz.crop((left, top, left + cw, top + ch))
+        tile = ImageEnhance.Contrast(tile).enhance(1.18)
+        tile = ImageEnhance.Color(tile).enhance(1.14)
+        canvas.paste(tile, (ox, oy))
+    d = ImageDraw.Draw(canvas)
+    # Thin crimson/charcoal investigative dividers
+    d.rectangle([width // 2 - 2, 0, width // 2 + 2, height], fill=accent_rgb)
+    d.rectangle([0, height // 2 - 2, width, height // 2 + 2], fill=accent_rgb)
+    d.rectangle([0, 0, width - 1, height - 1], outline=accent_rgb, width=4)
+    tmp_jpg = out_mp4.with_suffix(".jpg")
+    canvas.save(tmp_jpg, "JPEG", quality=93)
+    total_f = max(24, int(round(dur_sec * fps)))
+    try:
+        run_ffmpeg(
+            [
+                "-i", str(tmp_jpg),
+                "-vf", (
+                    f"scale={int(width*1.08)}:{int(height*1.08)},"
+                    f"zoompan=z='min(1.08,1.0+0.0022*on)':d={total_f}:"
+                    f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                    f"s={width}x{height}:fps={fps},format=yuv420p"
+                ),
+                "-t", f"{dur_sec:.3f}",
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                str(out_mp4),
+            ],
+            logger=logger,
+        )
+        return out_mp4 if out_mp4.exists() and out_mp4.stat().st_size > 10_000 else None
+    except Exception as exc:
+        logger.warning("2x2 collage clip skipped: %s", exc)
+        return None
+
+
 def _build_base_visual_track(
     timed_scenes: list[dict[str, Any]],
     scene_lookup: dict[int, dict[str, Any]],
@@ -167,7 +256,7 @@ def _build_base_visual_track(
             return _pick_least_used(still_zooms)
         return _pick_least_used(pool_all)
 
-    for ts in timed_scenes:
+    for s_idx, ts in enumerate(timed_scenes, start=1):
         sid = int(ts["scene_id"])
         sc = scene_lookup.get(sid, {})
         cue = str(sc.get("visual_cue", "STILL_ZOOM")).upper()
@@ -358,53 +447,81 @@ def _draw_ui_overlay_image(
     palette: dict[str, str],
     sub_font_size: int,
     preferred_font: str,
+    show_outro_cta: bool = False,
+    backdrop_word: str = "",
 ) -> Image.Image:
-    """Render a crisp transparent RGBA overlay with chapter badge, feedback card, and subtitles."""
+    """Render neo-noir investigative documentary overlay (Flint_studio_07 / Vox aesthetic)."""
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    # Subtle radial cinema vignette around edges for instant investigative depth
+    img.alpha_composite(_get_vignette_layer(width, height))
     d = ImageDraw.Draw(img, "RGBA")
     is_vertical = height > width
 
-    c_acc1 = hex_to_rgb(palette.get("accent_primary", "#FF2E54"))
-    c_acc2 = hex_to_rgb(palette.get("accent_secondary", "#FFC83D"))
+    c_acc1 = hex_to_rgb(palette.get("accent_primary", "#D91E18"))
+    c_acc2 = hex_to_rgb(palette.get("accent_secondary", "#FFD43B"))
     c_cyan = hex_to_rgb(palette.get("accent_cyan", "#00E5FF"))
 
-    # Top & bottom glowing editorial bars matching PRO thumbnail style
-    d.rectangle([0, 0, width, 8], fill=(*c_acc1, 240))
-    d.rectangle([0, height - 10, width, height], fill=(*c_acc1, 245))
-    d.rectangle([0, height - 10, int(width * 0.28), height], fill=(*c_acc2, 255))
+    # Giant ghosted condensed backdrop headline on HOOK / FAN REACTION scenes (3-layer depth feel!)
+    if backdrop_word and not is_vertical and (show_feedback_card or badge_text == "BREAKING UPDATE"):
+        gw_font = _load_font(176, preferred=preferred_font, devanagari=False)
+        gw = backdrop_word.upper()[:14]
+        gb = d.textbbox((0, 0), gw, font=gw_font)
+        gx = (width - (gb[2] - gb[0])) // 2
+        gy = int(height * 0.09)
+        d.text((gx, gy), gw, font=gw_font, fill=(255, 255, 255, 28))
 
-    # Chapter Badge ("BREAKING UPDATE", "FAN REACTION", etc.) — sleek thumbnail pill style
+    # Top & bottom razor-thin editorial bars
+    d.rectangle([0, 0, width, 6], fill=(*c_acc1, 245))
+    d.rectangle([0, height - 8, width, height], fill=(*c_acc1, 245))
+    d.rectangle([0, height - 8, int(width * 0.25), height], fill=(*c_acc2, 255))
+
+    # Chapter Badge ("BREAKING UPDATE", "FAN REACTION", etc.) — sharp crimson Vox/doc tag
     if badge_text:
-        b_font = _load_font(33 if is_vertical else 29, preferred=preferred_font, devanagari=_has_devanagari(badge_text))
+        b_font = _load_font(32 if is_vertical else 27, preferred=preferred_font, devanagari=_has_devanagari(badge_text))
         bb = d.textbbox((0, 0), badge_text, font=b_font)
-        bw = bb[2] - bb[0] + 62
-        bh = bb[3] - bb[1] + 24
+        bw = bb[2] - bb[0] + 58
+        bh = bb[3] - bb[1] + 22
         bx = 38 if is_vertical else 52
         by = 206 if is_vertical else 44
-        d.rounded_rectangle([bx + 4, by + 6, bx + bw + 4, by + bh + 6], radius=12, fill=(0, 0, 0, 155))
-        d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=12, fill=(*c_acc1, 250))
-        d.ellipse([bx + 18, by + bh // 2 - 7, bx + 32, by + bh // 2 + 7], fill=(255, 255, 255, 255))
-        d.text((bx + 42, by + 9), badge_text, font=b_font, fill=(255, 255, 255, 255))
+        d.rectangle([bx + 4, by + 5, bx + bw + 4, by + bh + 5], fill=(0, 0, 0, 165))
+        d.rectangle([bx, by, bx + bw, by + bh], fill=(*c_acc1, 250))
+        d.ellipse([bx + 16, by + bh // 2 - 6, bx + 28, by + bh // 2 + 6], fill=(255, 255, 255, 255))
+        d.text((bx + 38, by + 8), badge_text, font=b_font, fill=(255, 255, 255, 255))
 
-    # YouTube-comment-style Fan Feedback Card (matches PRO thumbnail dark glass aesthetic)
+    # Frosted white YouTube Outro CTA Pill (matches Flint_studio_07 0:33-0:35 reference!)
+    if show_outro_cta:
+        pw = 520 if not is_vertical else 580
+        ph = 96
+        px0 = (width - pw) // 2 if not is_vertical else (width - pw) // 2 - 36
+        py0 = int(height * (0.34 if is_vertical else 0.16))
+        d.rounded_rectangle([px0 + 4, py0 + 8, px0 + pw + 4, py0 + ph + 8], radius=ph // 2, fill=(0, 0, 0, 145))
+        d.rounded_rectangle([px0, py0, px0 + pw, py0 + ph], radius=ph // 2, fill=(248, 249, 252, 236))
+        cta_font = _load_font(30, preferred=preferred_font, devanagari=False)
+
+        def _draw_centered_in(box: tuple[int, int, int, int], text: str, fill_c: tuple[int, int, int, int]) -> None:
+            tb = d.textbbox((0, 0), text, font=cta_font)
+            tw, th = tb[2] - tb[0], tb[3] - tb[1]
+            tx = box[0] + (box[2] - box[0] - tw) // 2 - tb[0]
+            ty = box[1] + (box[3] - box[1] - th) // 2 - tb[1]
+            d.text((tx, ty), text, font=cta_font, fill=fill_c)
+
+        sx0, sy0, sx1, sy1 = px0 + int(pw * 0.27), py0 + 16, px0 + int(pw * 0.73), py0 + ph - 16
+        d.rounded_rectangle([sx0, sy0, sx1, sy1], radius=32, fill=(220, 24, 38, 255))
+        _draw_centered_in((px0 + 12, py0, sx0, py0 + ph), "LIKE", (28, 32, 42, 255))
+        _draw_centered_in((sx0, sy0, sx1, sy1), "SUBSCRIBE", (255, 255, 255, 255))
+        _draw_centered_in((sx1, py0, px0 + pw - 12, py0 + ph), "BELL", (28, 32, 42, 255))
+
+    # Case-File / YouTube-Comment Fan Feedback Card (investigative corkboard dark card)
     if show_feedback_card and (feedback_headline or feedback_body):
         card_w = int(width * (0.86 if is_vertical else 0.56))
         card_h = int(height * (0.24 if is_vertical else 0.34))
         cx0 = (width - card_w) // 2 if is_vertical else 68
-        cy0 = int(height * (0.24 if is_vertical else 0.25))
+        cy0 = int(height * (0.24 if is_vertical else 0.27))
 
-        d.rounded_rectangle([cx0 + 8, cy0 + 12, cx0 + card_w + 8, cy0 + card_h + 12], radius=22, fill=(0, 0, 0, 180))
-        d.rounded_rectangle(
-            [cx0, cy0, cx0 + card_w, cy0 + card_h],
-            radius=22,
-            fill=(10, 12, 22, 238),
-            outline=(*c_acc2, 210),
-            width=4,
-        )
-        # Dual crimson + gold editorial accent slash bars
-        d.rectangle([cx0 + 28, cy0 + 22, cx0 + 122, cy0 + 30], fill=(*c_acc2, 255))
-        d.rectangle([cx0 + 130, cy0 + 22, cx0 + 174, cy0 + 30], fill=(*c_acc1, 255))
-        # Subtle commenter avatar circle
+        d.rectangle([cx0 + 10, cy0 + 14, cx0 + card_w + 10, cy0 + card_h + 14], fill=(0, 0, 0, 195))
+        d.rectangle([cx0, cy0, cx0 + card_w, cy0 + card_h], fill=(12, 14, 22, 242), outline=(*c_acc1, 225), width=4)
+        # Red pushpin / evidence bar accent
+        d.rectangle([cx0, cy0, cx0 + card_w, cy0 + 10], fill=(*c_acc1, 255))
         av_r = 22
         av_cx = cx0 + 50
         av_cy = cy0 + 68
@@ -414,7 +531,6 @@ def _draw_ui_overlay_image(
 
         h_font = _load_font(38 if is_vertical else 35, preferred=preferred_font, devanagari=_has_devanagari(feedback_headline))
         b_font = _load_font(33 if is_vertical else 29, preferred=preferred_font, devanagari=_has_devanagari(feedback_body))
-
         head = (feedback_headline or "VIEWER COMMENT PULSE").upper()[:36]
         d.text((cx0 + 84, cy0 + 48), head, font=h_font, fill=(*c_acc2, 255))
 
@@ -424,59 +540,36 @@ def _draw_ui_overlay_image(
             d.text((cx0 + 30, yy), line, font=b_font, fill=(244, 247, 255, 255))
             yy += 46
 
-    # Bold Animated Hindi/Hinglish Subtitle Chunk — PRO thumbnail white + gold + shadow style
+    # Sharp Crimson Highlight Strip Subtitles (Vox / Flint_studio_07 signature look!)
     if subtitle_chunk:
         use_dev = _has_devanagari(subtitle_chunk)
         s_font = _load_font(sub_font_size, preferred=preferred_font, devanagari=use_dev)
-        wrapped = textwrap.wrap(subtitle_chunk.upper(), width=22 if is_vertical else 42)[:2]
+        wrapped = textwrap.wrap(subtitle_chunk.upper(), width=22 if is_vertical else 44)[:2]
         line_heights = []
         line_widths = []
         for ln in wrapped:
-            lb = d.textbbox((0, 0), ln, font=s_font, stroke_width=6)
+            lb = d.textbbox((0, 0), ln, font=s_font, stroke_width=4)
             line_widths.append(lb[2] - lb[0])
             line_heights.append(lb[3] - lb[1])
 
-        block_h = sum(line_heights) + max(0, len(wrapped) - 1) * 12
-        block_w = max(line_widths) if line_widths else 100
-        # Keep Shorts subtitles strictly inside YouTube's safe zone (above bottom UI, left of right buttons)
         sub_center_x = int(width * (0.45 if is_vertical else 0.50))
         y_center = int(height * (0.715 if is_vertical else 0.875))
-        pad_x, pad_y = 28, 16
-        box_x0 = max(24, sub_center_x - block_w // 2 - pad_x)
-        box_x1 = min(width - (156 if is_vertical else 40), sub_center_x + block_w // 2 + pad_x)
-        box_y0 = y_center - block_h // 2 - pad_y
-        box_y1 = y_center + block_h // 2 + pad_y
-
-        d.rounded_rectangle(
-            [box_x0 + 4, box_y0 + 6, box_x1 + 4, box_y1 + 6],
-            radius=16,
-            fill=(0, 0, 0, 155),
-        )
-        d.rounded_rectangle(
-            [box_x0, box_y0, box_x1, box_y1],
-            radius=16,
-            fill=(8, 10, 18, 224),
-        )
-        # Sleek left crimson/gold accent bar instead of boxy outline
-        d.rounded_rectangle([box_x0, box_y0, box_x0 + 8, box_y1], radius=4, fill=(*c_acc1, 255))
-
-        yy = box_y0 + pad_y
-        box_cx = (box_x0 + box_x1) // 2
+        total_h = sum(line_heights) + max(0, len(wrapped) - 1) * 14
+        yy = y_center - total_h // 2
         for idx, ln in enumerate(wrapped):
             lw = line_widths[idx]
             lh = line_heights[idx]
-            tx = box_cx - lw // 2
-            text_col = (255, 255, 255, 255) if idx == 0 else (*c_acc2, 255)
-            d.text((tx + 4, yy + 5), ln, font=s_font, fill=(0, 0, 0, 220), stroke_width=6, stroke_fill=(0, 0, 0, 220))
-            d.text(
-                (tx, yy),
-                ln,
-                font=s_font,
-                fill=text_col,
-                stroke_width=5,
-                stroke_fill=(8, 10, 18, 255),
-            )
-            yy += lh + 12
+            pad_x, pad_y = 22, 10
+            strip_x0 = max(24, sub_center_x - lw // 2 - pad_x)
+            strip_x1 = min(width - (156 if is_vertical else 40), sub_center_x + lw // 2 + pad_x)
+            # Line 1: signature crimson strip; Line 2: dark charcoal strip w/ gold text
+            bg_col = (*c_acc1, 242) if idx == 0 else (12, 14, 22, 238)
+            txt_col = (255, 255, 255, 255) if idx == 0 else (*c_acc2, 255)
+            d.rectangle([strip_x0 + 5, yy - pad_y + 6, strip_x1 + 5, yy + lh + pad_y + 6], fill=(0, 0, 0, 175))
+            d.rectangle([strip_x0, yy - pad_y, strip_x1, yy + lh + pad_y], fill=bg_col)
+            tx = (strip_x0 + strip_x1) // 2 - lw // 2
+            d.text((tx, yy), ln, font=s_font, fill=txt_col, stroke_width=3, stroke_fill=(0, 0, 0, 220))
+            yy += lh + 26
 
     return img
 
@@ -496,7 +589,7 @@ def _render_ui_subtitle_overlay_mov(
     """Render UI badges, feedback cards, and chunked subtitles as a transparent qtrle .mov."""
     # Pre-build timed display states so each state is rendered with Pillow only ONCE
     states: list[tuple[float, float, bytes]] = []
-    for ts in timed_scenes:
+    for s_idx, ts in enumerate(timed_scenes, start=1):
         sid = int(ts["scene_id"])
         sc = scene_lookup.get(sid, {})
         s_start = float(ts["start"])
@@ -527,6 +620,7 @@ def _render_ui_subtitle_overlay_mov(
         for c_idx, chunk in enumerate(chunks):
             cs = s_start + c_idx * chunk_dur
             ce = s_end if c_idx == len(chunks) - 1 else min(s_end, cs + chunk_dur)
+            bg_word = "BREAKING" if seg_raw == "HOOK" else ("FAN PULSE" if is_fb else "")
             rgba_bytes = _draw_ui_overlay_image(
                 width=width,
                 height=height,
@@ -538,6 +632,8 @@ def _render_ui_subtitle_overlay_mov(
                 palette=palette,
                 sub_font_size=sub_font_size,
                 preferred_font=preferred_font,
+                show_outro_cta=(badge == "SUBSCRIBE"),
+                backdrop_word=bg_word,
             ).tobytes()
             states.append((cs, ce, rgba_bytes))
 
