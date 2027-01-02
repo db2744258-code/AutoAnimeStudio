@@ -368,54 +368,63 @@ def _draw_ui_overlay_image(
     c_acc2 = hex_to_rgb(palette.get("accent_secondary", "#FFC83D"))
     c_cyan = hex_to_rgb(palette.get("accent_cyan", "#00E5FF"))
 
-    # Top glowing documentary bar & corner ticks
-    d.rectangle([0, 0, width, 10], fill=(*c_acc1, 225))
-    d.rectangle([0, height - 10, width, height], fill=(*c_acc2, 180))
+    # Top & bottom glowing editorial bars matching PRO thumbnail style
+    d.rectangle([0, 0, width, 8], fill=(*c_acc1, 240))
+    d.rectangle([0, height - 10, width, height], fill=(*c_acc1, 245))
+    d.rectangle([0, height - 10, int(width * 0.28), height], fill=(*c_acc2, 255))
 
-    # Chapter Badge ("BREAKING UPDATE", "FAN REACTION", etc.)
+    # Chapter Badge ("BREAKING UPDATE", "FAN REACTION", etc.) — sleek thumbnail pill style
     if badge_text:
-        b_font = _load_font(34 if is_vertical else 30, preferred=preferred_font, devanagari=_has_devanagari(badge_text))
+        b_font = _load_font(33 if is_vertical else 29, preferred=preferred_font, devanagari=_has_devanagari(badge_text))
         bb = d.textbbox((0, 0), badge_text, font=b_font)
-        bw = bb[2] - bb[0] + 44
-        bh = bb[3] - bb[1] + 22
-        bx = 38 if is_vertical else 48
+        bw = bb[2] - bb[0] + 62
+        bh = bb[3] - bb[1] + 24
+        bx = 38 if is_vertical else 52
         by = 206 if is_vertical else 44
-        d.rounded_rectangle([bx + 4, by + 5, bx + bw + 4, by + bh + 5], radius=10, fill=(0, 0, 0, 140))
-        d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=10, fill=(*c_acc1, 240), outline=(*c_acc2, 220), width=3)
-        # Small live dot
-        d.ellipse([bx + 14, by + bh // 2 - 6, bx + 26, by + bh // 2 + 6], fill=(255, 255, 255, 255))
-        d.text((bx + 34, by + 9), badge_text, font=b_font, fill=(255, 255, 255, 255))
+        d.rounded_rectangle([bx + 4, by + 6, bx + bw + 4, by + bh + 6], radius=12, fill=(0, 0, 0, 155))
+        d.rounded_rectangle([bx, by, bx + bw, by + bh], radius=12, fill=(*c_acc1, 250))
+        d.ellipse([bx + 18, by + bh // 2 - 7, bx + 32, by + bh // 2 + 7], fill=(255, 255, 255, 255))
+        d.text((bx + 42, by + 9), badge_text, font=b_font, fill=(255, 255, 255, 255))
 
-    # Fan Feedback Card (for FEEDBACK_CARD visual cues)
+    # YouTube-comment-style Fan Feedback Card (matches PRO thumbnail dark glass aesthetic)
     if show_feedback_card and (feedback_headline or feedback_body):
         card_w = int(width * (0.86 if is_vertical else 0.56))
         card_h = int(height * (0.24 if is_vertical else 0.34))
         cx0 = (width - card_w) // 2 if is_vertical else 68
         cy0 = int(height * (0.24 if is_vertical else 0.25))
 
-        d.rounded_rectangle([cx0 + 8, cy0 + 10, cx0 + card_w + 8, cy0 + card_h + 10], radius=24, fill=(0, 0, 0, 165))
+        d.rounded_rectangle([cx0 + 8, cy0 + 12, cx0 + card_w + 8, cy0 + card_h + 12], radius=22, fill=(0, 0, 0, 180))
         d.rounded_rectangle(
             [cx0, cy0, cx0 + card_w, cy0 + card_h],
-            radius=24,
-            fill=(14, 16, 30, 232),
-            outline=(*c_cyan, 230),
-            width=5,
+            radius=22,
+            fill=(10, 12, 22, 238),
+            outline=(*c_acc2, 210),
+            width=4,
         )
-        d.rectangle([cx0 + 28, cy0 + 26, cx0 + 110, cy0 + 34], fill=(*c_acc2, 255))
+        # Dual crimson + gold editorial accent slash bars
+        d.rectangle([cx0 + 28, cy0 + 22, cx0 + 122, cy0 + 30], fill=(*c_acc2, 255))
+        d.rectangle([cx0 + 130, cy0 + 22, cx0 + 174, cy0 + 30], fill=(*c_acc1, 255))
+        # Subtle commenter avatar circle
+        av_r = 22
+        av_cx = cx0 + 50
+        av_cy = cy0 + 68
+        d.ellipse([av_cx - av_r, av_cy - av_r, av_cx + av_r, av_cy + av_r], fill=(*c_cyan, 235))
+        ic_font = _load_font(24, preferred=preferred_font, devanagari=False)
+        d.text((av_cx - 9, av_cy - 14), "@", font=ic_font, fill=(10, 12, 22, 255))
 
-        h_font = _load_font(42 if is_vertical else 38, preferred=preferred_font, devanagari=_has_devanagari(feedback_headline))
-        b_font = _load_font(34 if is_vertical else 30, preferred=preferred_font, devanagari=_has_devanagari(feedback_body))
+        h_font = _load_font(38 if is_vertical else 35, preferred=preferred_font, devanagari=_has_devanagari(feedback_headline))
+        b_font = _load_font(33 if is_vertical else 29, preferred=preferred_font, devanagari=_has_devanagari(feedback_body))
 
-        head = (feedback_headline or "FAN REACTION PULSE").upper()[:44]
-        d.text((cx0 + 28, cy0 + 48), head, font=h_font, fill=(*c_acc2, 255))
+        head = (feedback_headline or "VIEWER COMMENT PULSE").upper()[:36]
+        d.text((cx0 + 84, cy0 + 48), head, font=h_font, fill=(*c_acc2, 255))
 
         body_wrap = textwrap.wrap(feedback_body or "Anime fans are buzzing about this huge update!", width=34 if is_vertical else 40)[:4]
-        yy = cy0 + 112
+        yy = cy0 + 114
         for line in body_wrap:
-            d.text((cx0 + 28, yy), line, font=b_font, fill=(242, 246, 255, 255))
+            d.text((cx0 + 30, yy), line, font=b_font, fill=(244, 247, 255, 255))
             yy += 46
 
-    # Bold Animated Hindi/Hinglish Subtitle Chunk (Bottom-safe area)
+    # Bold Animated Hindi/Hinglish Subtitle Chunk — PRO thumbnail white + gold + shadow style
     if subtitle_chunk:
         use_dev = _has_devanagari(subtitle_chunk)
         s_font = _load_font(sub_font_size, preferred=preferred_font, devanagari=use_dev)
@@ -423,7 +432,7 @@ def _draw_ui_overlay_image(
         line_heights = []
         line_widths = []
         for ln in wrapped:
-            lb = d.textbbox((0, 0), ln, font=s_font, stroke_width=5)
+            lb = d.textbbox((0, 0), ln, font=s_font, stroke_width=6)
             line_widths.append(lb[2] - lb[0])
             line_heights.append(lb[3] - lb[1])
 
@@ -432,19 +441,24 @@ def _draw_ui_overlay_image(
         # Keep Shorts subtitles strictly inside YouTube's safe zone (above bottom UI, left of right buttons)
         sub_center_x = int(width * (0.45 if is_vertical else 0.50))
         y_center = int(height * (0.715 if is_vertical else 0.875))
-        pad_x, pad_y = 26, 15
+        pad_x, pad_y = 28, 16
         box_x0 = max(24, sub_center_x - block_w // 2 - pad_x)
         box_x1 = min(width - (156 if is_vertical else 40), sub_center_x + block_w // 2 + pad_x)
         box_y0 = y_center - block_h // 2 - pad_y
         box_y1 = y_center + block_h // 2 + pad_y
 
         d.rounded_rectangle(
+            [box_x0 + 4, box_y0 + 6, box_x1 + 4, box_y1 + 6],
+            radius=16,
+            fill=(0, 0, 0, 155),
+        )
+        d.rounded_rectangle(
             [box_x0, box_y0, box_x1, box_y1],
             radius=16,
-            fill=(8, 10, 18, 212),
-            outline=(*c_acc1, 195),
-            width=3,
+            fill=(8, 10, 18, 224),
         )
+        # Sleek left crimson/gold accent bar instead of boxy outline
+        d.rounded_rectangle([box_x0, box_y0, box_x0 + 8, box_y1], radius=4, fill=(*c_acc1, 255))
 
         yy = box_y0 + pad_y
         box_cx = (box_x0 + box_x1) // 2
@@ -453,13 +467,14 @@ def _draw_ui_overlay_image(
             lh = line_heights[idx]
             tx = box_cx - lw // 2
             text_col = (255, 255, 255, 255) if idx == 0 else (*c_acc2, 255)
+            d.text((tx + 4, yy + 5), ln, font=s_font, fill=(0, 0, 0, 220), stroke_width=6, stroke_fill=(0, 0, 0, 220))
             d.text(
                 (tx, yy),
                 ln,
                 font=s_font,
                 fill=text_col,
-                stroke_width=4,
-                stroke_fill=(0, 0, 0, 255),
+                stroke_width=5,
+                stroke_fill=(8, 10, 18, 255),
             )
             yy += lh + 12
 
