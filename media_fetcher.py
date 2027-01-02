@@ -769,7 +769,7 @@ def fetch_and_prepare_media(
 
     strict_topic = bool(media_cfg.get("strict_topic_media_only", True))
     min_token_match = int(media_cfg.get("min_token_match_for_raw_clips", 1))
-    max_topic_images = int(media_cfg.get("max_topic_images", 12))
+    max_topic_images = int(media_cfg.get("max_topic_images", 16))
     blur_sigma = int(vid_cfg.get("bg_blur_sigma", 28))
     bg_darken = float(vid_cfg.get("bg_darken", -0.22))
     show_dup_headline = bool(fmt_cfg.get("show_duplicate_backdrop_headline", False)) and not bool(
@@ -833,16 +833,16 @@ def fetch_and_prepare_media(
     # Free AniList GraphQL fallback:
     # - Single-anime news (e.g. Mushoku Tensei): ONLY that anime's banners/covers/characters!
     # - Roundup/list news (e.g. Winter 2027 Simulcast List): seasonal anime covers!
-    if len(raw_images) < 5:
+    if len(raw_images) < 10:
         used_init = set(image_urls)
         if _is_roundup_article(title_hint):
-            al_urls = _anilist_fetch_seasonal_images(title_hint, used_init, limit=8)
+            al_urls = _anilist_fetch_seasonal_images(title_hint, used_init, limit=14)
         else:
-            al_urls = _anilist_fetch_topic_gallery(title_hint, used_init, limit=8)
+            al_urls = _anilist_fetch_topic_gallery(title_hint, used_init, limit=14)
             if not al_urls:
                 al_img, _ = _anilist_fetch_media(title_hint, used_init)
                 al_urls = [al_img] if al_img else []
-        for idx, url in enumerate(al_urls[: max(4, max_topic_images - len(raw_images))]):
+        for idx, url in enumerate(al_urls[: max(8, max_topic_images - len(raw_images))]):
             h = hashlib.md5(url.encode("utf-8")).hexdigest()[:8]
             dest = dl_dir / f"anilist_{idx:02d}_{h}.jpg"
             if _download_image(url, dest, timeout=12):
@@ -908,7 +908,7 @@ def fetch_and_prepare_media(
                 logger.warning("Failed transforming video snippet %s: %s", rv.name, exc)
 
     prepared_stills: list[dict[str, Any]] = []
-    for idx, img_path in enumerate(raw_images[:8]):
+    for idx, img_path in enumerate(raw_images[:14]):
         is_backdrop = img_path.name.startswith("backdrop_still_")
         still_len = round(rng.uniform(max(2.6, cut_min), min(4.2, cut_max)), 2)
         out_mp4 = PREPARED_MEDIA_DIR / f"still_zoom_{idx:02d}.mp4"
@@ -1028,8 +1028,8 @@ def fetch_scene_media_map(
                 m_dur = get_media_duration(raw_main_webm)
                 if m_dur >= clip_min + 2.0:
                     extra_cuts = manifest.setdefault("clip_cuts", [])
-                    for p_idx, ratio in enumerate((0.18, 0.42, 0.68)):
-                        cut_len = round(min(clip_max, max(clip_min, 3.6)), 2)
+                    for p_idx, ratio in enumerate((0.12, 0.28, 0.46, 0.64, 0.80)):
+                        cut_len = round(min(clip_max, max(clip_min, 3.2)), 2)
                         start_t = min(max(1.0, m_dur * ratio), max(0.0, m_dur - cut_len - 0.5))
                         out_clip = PREPARED_MEDIA_DIR / f"at_main_cut_{p_idx:02d}.mp4"
                         try:
@@ -1151,11 +1151,14 @@ def fetch_scene_media_map(
                         logger.info("Scene %s mapped to web clip (%s): %s", sid, src_label, query)
                         continue
 
-        # 2. Fallback cleanly to matching official high-res image (AniList -> Jikan/MAL -> Wikimedia)
+        # 2. Fallback cleanly to matching official high-res image (AniList -> Jikan/MAL -> Wikimedia -> Topic Gallery)
         img_url = al_img_url or _jikan_fetch_image(query, jikan_base, used_urls)
         time.sleep(0.25)
         if not img_url:
             img_url = _wikimedia_fetch_image(query, used_urls)
+        if not img_url and main_topic:
+            extra_gal = _anilist_fetch_topic_gallery(main_topic, used_urls, limit=6)
+            img_url = extra_gal[0] if extra_gal else None
         if not img_url:
             continue
 
