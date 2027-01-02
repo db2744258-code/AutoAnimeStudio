@@ -959,6 +959,37 @@ def fetch_scene_media_map(
     # Remove blank backdrop placeholder from still_zooms pool once ANY real anime artwork exists
     all_stills = manifest.get("still_zooms") or []
     real_stills = [s for s in all_stills if not Path(str(s.get("image_path", ""))).name.startswith("backdrop_still_")]
+
+    # Automatic recovery retry: if still zero real visuals, retry AniList trending/seasonal + download once more
+    if not real_stills and web_clips_used == 0:
+        logger.warning("Zero real visuals on first pass — running automatic retry across AniList/trending visuals...")
+        time.sleep(2.0)
+        topic_hint = str(manifest.get("anime_name") or plan.get("title") or "anime 2027")
+        retry_urls = _anilist_fetch_seasonal_images(topic_hint, used_urls, limit=10, timeout=15)
+        for r_idx, r_url in enumerate(retry_urls[:8]):
+            h_r = hashlib.md5(r_url.encode("utf-8")).hexdigest()[:8]
+            r_img = dl_dir / f"retry_{r_idx:02d}_{h_r}.jpg"
+            if not _download_image(r_url, r_img, timeout=15):
+                continue
+            r_mp4 = PREPARED_MEDIA_DIR / f"still_retry_{r_idx:02d}_{h_r}.mp4"
+            try:
+                _transform_image_to_clip(
+                    r_img, r_mp4, width, height, fps, duration_sec=4.0,
+                    accent_hex=accent_hex, credit_text=credit_img, direction_idx=r_idx,
+                    blur_sigma=blur_sigma, bg_darken=bg_darken,
+                )
+                real_stills.append(
+                    {
+                        "path": str(r_mp4),
+                        "image_path": str(r_img),
+                        "kind": "STILL_ZOOM",
+                        "duration_sec": 4.0,
+                        "credit": credit_img,
+                    }
+                )
+            except Exception as exc:
+                logger.warning("Retry visual %d transform failed: %s", r_idx, exc)
+
     if real_stills:
         manifest["still_zooms"] = real_stills
         first_real_img = Path(str(real_stills[0].get("image_path", "")))
